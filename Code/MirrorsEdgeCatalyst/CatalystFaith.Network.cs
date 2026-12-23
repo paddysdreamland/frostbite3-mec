@@ -22,7 +22,7 @@ public sealed partial class CatalystFaithMode
 {
 	const float PoseEvery = 1f / 20, PoseLate = 0.1f, PoseGone = 1;
 	float poseSentAt = -1, poseGotAt = -1, poseClock = float.NaN; Transform[] poseRest, shownModel; Model restOf;
-	readonly List<ShownPose> shownPoses = new();
+	readonly List<ShownPose> shownPoses = new(); bool poseSaid;
 
 	/// <summary>One pose as her machine sent it: when (its clock), her body against the controller, and every bone's local turn and place.</summary>
 	internal sealed class ShownPose { public float At; public Vector3 Offset; public float Yaw; public bool Arms; public Rotation[] Turn; public Vector3[] Place; }
@@ -49,9 +49,9 @@ public sealed partial class CatalystFaithMode
 	/// <summary>Her own machine, once a pose is shown: that pose to the others, at most every PoseEvery.</summary>
 	void SendPose( Transform[] shown, bool arms )
 	{
-		if ( IsProxy || !Networking.IsActive || !GameObject.Network.Active || Time.Now - poseSentAt < PoseEvery ) return;
+		if ( IsProxy || !Networking.IsActive || !Weapon.IsValid() || !Weapon.GameObject.Network.Active || Time.Now - poseSentAt < PoseEvery ) return;
 		poseSentAt = Time.Now;
-		PoseSent( WritePose( shown, RestPose(), FaithPoses.Parents, Time.Now, Body.WorldPosition - WorldPosition, Body.WorldRotation.Yaw(), arms ) );
+		Weapon.PoseSent( WritePose( shown, RestPose(), FaithPoses.Parents, Time.Now, Body.WorldPosition - WorldPosition, Body.WorldRotation.Yaw(), arms ) );
 	}
 
 	/// <summary>
@@ -104,14 +104,14 @@ public sealed partial class CatalystFaithMode
 	}
 
 	/// <summary>Her pose from her own machine, on everyone else's: kept in time order, the last eight.</summary>
-	[Rpc.Broadcast( NetFlags.Unreliable )]
-	void PoseSent( byte[] data )
+	internal void PoseGot( byte[] data )
 	{
 		if ( !IsProxy || data is null || !FaithPoses.Ready || FaithPoses.Bones is null || !Animated.IsValid() || Animated.Model is null ) return;
 		EnsureBones(); var p = ReadPose( data, RestPose() ); if ( p is null ) return;
 		// her clock against ours: settles slowly, jumps when it is far off (a new game, a pause)
 		float offset = p.At - Time.Now; poseClock = float.IsNaN( poseClock ) || MathF.Abs( offset - poseClock ) > 1 ? offset : poseClock + (offset - poseClock) * 0.1f;
 		poseGotAt = Time.Now;
+		if ( !poseSaid ) { poseSaid = true; Log.Info( $"Faith: {GameObject.Name}'s poses arrive from their machine ({data.Length} bytes each)" ); }
 		int i = shownPoses.FindIndex( q => q.At > p.At ); if ( i < 0 ) shownPoses.Add( p ); else shownPoses.Insert( i, p );
 		while ( shownPoses.Count > 8 ) shownPoses.RemoveAt( 0 );
 	}

@@ -218,9 +218,30 @@ public class CatalystFaithController : BaseCombatWeapon
 	{
 		UsesAmmo = false;
 		base.OnEquipped();
-		if ( !Body.IsValid() || Owner is not { } player ) return;
-		// stage B: her own move mode on the player; it takes her body and camera (CatalystFaith.Mode.cs)
-		var mode = player.GameObject.GetOrAddComponent<CatalystFaithMode>(); mode.Body = Body; mode.Animated = Animated; mode.Parts = Parts; mode.View = View; mode.WearsPlayer = !OwnBody; mode.Enabled = true;
+		Wear();
+	}
+
+	/// <summary>
+	/// Her own move mode on the player; it takes her body and camera (CatalystFaith.Mode.cs). Every machine puts its own on, so it is never
+	/// networked: sent along with the player, or taken off by a refresh of the player, it would be another machine's.
+	/// </summary>
+	CatalystFaithMode Wear()
+	{
+		if ( !Body.IsValid() || Owner is not { } player ) return null;
+		var mode = player.GameObject.GetOrAddComponent<CatalystFaithMode>(); mode.Flags |= ComponentFlags.NotNetworked | ComponentFlags.NotSaved; mode.Weapon = this; mode.Body = Body; mode.Animated = Animated; mode.Parts = Parts; mode.View = View; mode.WearsPlayer = !OwnBody; mode.Enabled = true;
+		return mode;
+	}
+
+	/// <summary>
+	/// Her pose from her own machine to the others (CatalystFaith.Network.cs). Through the weapon, not her mode: the weapon is spawned over the
+	/// network and has the same id everywhere, while each machine's mode has one of its own - messages to it reached nobody (2026-12-23).
+	/// </summary>
+	[Rpc.Broadcast( NetFlags.Unreliable | NetFlags.OwnerOnly )]
+	internal void PoseSent( byte[] data )
+	{
+		if ( !IsProxy || !IsActive ) return;   // a late one after she was put away does not put her back on
+		var mode = Owner?.GameObject.GetComponent<CatalystFaithMode>(); if ( !mode.IsValid() ) mode = Wear();
+		mode?.PoseGot( data );
 	}
 
 	protected override void OnHolstered()

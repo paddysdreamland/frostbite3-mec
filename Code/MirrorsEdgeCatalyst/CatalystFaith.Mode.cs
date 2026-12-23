@@ -48,6 +48,8 @@ public sealed partial class CatalystFaithMode : MoveMode
 		// read in the fixed step's own input copy, which CatalystFaithKeys' clear of Q (start of the frame update) does not touch
 		Turn = Input.Down( "spawnmenu" ), Light = Input.Down( "toolmenu" ), Heavy = Input.Down( "attack1" ), Shift = Input.Down( "attack2" ), Disrupt = Input.Down( "flashlight" ) };
 
+	/// <summary>The controller she is worn through: her pose goes to the other players over it (CatalystFaithController.PoseSent).</summary>
+	public CatalystFaithController Weapon { get; set; }
 	public GameObject Body { get; set; }
 	public SkinnedModelRenderer Animated { get; set; }
 	public List<SkinnedModelRenderer> Parts { get; set; } = new();
@@ -185,7 +187,8 @@ public sealed partial class CatalystFaithMode : MoveMode
 			foreach ( var r in Parts ) if ( r.IsValid() ) { r.RenderOptions.Game = false; r.RenderType = ModelRenderer.ShadowRenderType.Off; }
 			foreach ( var r in View ) if ( r.IsValid() ) r.Enabled = false;
 		}
-		else if ( Controller.Renderer.IsValid() && Controller.Renderer.Enabled ) { hidden = Controller.Renderer; hidden.Enabled = false; }
+		// (off already when we joined while she was worn: it came to us that way, and is hers to give back all the same)
+		else if ( Controller.Renderer.IsValid() ) { hidden = Controller.Renderer; hidden.Enabled = false; }
 		radius = Controller.BodyRadius; height = Controller.BodyHeight;
 		// her capsule: 0.3 m round, 1.8 m tall (CapsuleCollisionComponentData 0.3 / 1.2 between the caps; CollisionDriver 0.3 / 1.8)
 		Controller.BodyRadius = 0.3f * Metre; Controller.BodyHeight = 1.8f * Metre;
@@ -207,7 +210,7 @@ public sealed partial class CatalystFaithMode : MoveMode
 	public override void OnModeEnd( MoveMode next )
 	{
 		SoundsStop();
-		if ( hidden.IsValid() ) hidden.Enabled = true; hidden = null;
+		if ( hidden.IsValid() ) hidden.Enabled = true; hidden = null; OwnBodyBack();
 		if ( worn.IsValid() ) { worn.UseAnimGraph = wornGraph; if ( worn.SceneModel is { } wm && wm.IsValid() ) wm.ClearBoneOverrides(); } worn = null; retarget = null;
 		if ( wornViewRoot.IsValid() ) wornViewRoot.Destroy(); wornViewRoot = null; wornView = null; wornViewParts = -1;
 		if ( Controller.IsValid() )
@@ -221,7 +224,25 @@ public sealed partial class CatalystFaithMode : MoveMode
 		if ( Body.IsValid() ) Body.Enabled = false;
 	}
 
-	protected override void OnDisabled() { if ( hidden.IsValid() ) hidden.Enabled = true; }
+	protected override void OnDisabled() { if ( hidden.IsValid() ) hidden.Enabled = true; OwnBodyBack(); }
+
+	/// <summary>What is drawn on the player's own body besides its base renderer: clothes, and the model a player-model add-on puts in its place.</summary>
+	readonly HashSet<ModelRenderer> unseen = new();
+	/// <summary>
+	/// While her own body stands for the player's: nothing of the player's is drawn, on this machine only (the scene object's switch, which is never
+	/// sent or saved). Every frame, since clothes and add-on models are made again whenever they change.
+	/// </summary>
+	void OwnBodyAway()
+	{
+		if ( Controller?.Renderer is not { } body || !body.IsValid() ) return;
+		foreach ( var r in body.GameObject.Components.GetAll<ModelRenderer>( FindMode.EnabledInSelfAndDescendants ) )
+			if ( r.SceneObject is { } so && so.IsValid() && so.RenderingEnabled ) { so.RenderingEnabled = false; unseen.Add( r ); }
+	}
+	void OwnBodyBack()
+	{
+		foreach ( var r in unseen ) if ( r.IsValid() && r.SceneObject is { } so && so.IsValid() ) so.RenderingEnabled = true;
+		unseen.Clear();
+	}
 
 	public override void UpdateRigidBody( Rigidbody body )
 	{
@@ -1427,6 +1448,7 @@ public sealed partial class CatalystFaithMode : MoveMode
 		}
 		else
 		{
+			OwnBodyAway();
 			foreach ( var r in Parts ) if ( r.IsValid() ) { r.Enabled = !r.GameObject.Name.Contains( "_hair" ); r.RenderType = firstPerson ? ModelRenderer.ShadowRenderType.ShadowsOnly : ModelRenderer.ShadowRenderType.On; }
 			foreach ( var r in View ) if ( r.IsValid() ) r.Enabled = firstPerson;
 			foreach ( var c in Body.Components.GetAll<FrostbiteCharacterCloth>( FindMode.EverythingInDescendants ) ) c.ShadowOnly = firstPerson;
