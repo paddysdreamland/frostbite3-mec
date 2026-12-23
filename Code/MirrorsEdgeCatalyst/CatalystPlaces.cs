@@ -53,7 +53,7 @@ public sealed class CatalystPlaces
 		{
 			var chosen = points.Where( p => p.Name.Contains( wish, StringComparison.OrdinalIgnoreCase ) ).ToList();
 			if ( chosen.Count == 0 ) { Log.Warning( $"Catalyst: no fast travel point called \"{wish}\"; there are {string.Join( ", ", points.Select( p => p.Name ) )}" ); chosen = points; }
-			var root = new GameObject( parent, true, "spawn points" );
+			var root = new GameObject( parent, true, "spawn points" ) { NetworkMode = NetworkMode.Never };
 			foreach ( var (name, at) in chosen ) places.Add( MakePlace( root, name, at ) );
 			var fresh = places.Where( p => p.Name != last ).ToList();
 			first = fresh.Count > 0 ? fresh[Random.Shared.Next( fresh.Count )] : places[0];
@@ -64,16 +64,16 @@ public sealed class CatalystPlaces
 			Log.Info( $"Catalyst: starting at {first.Name}; spawn points: {string.Join( ", ", places.Select( p => p.Name ) )}" );
 		}
 
-		zones = new GameObject( parent, KillZones, "kill zones" );
+		zones = new GameObject( parent, KillZones, "kill zones" ) { NetworkMode = NetworkMode.Never };
 		foreach ( var k in kills ) MakeZone( k );
 	}
 
 	static Place MakePlace( GameObject root, string name, Transform at )
 	{
-		var go = new GameObject( root, true, name ) { WorldTransform = new Transform( at.Position + Vector3.Up * Metre * 0.3f, at.Rotation ) };
+		var go = new GameObject( root, true, name ) { NetworkMode = NetworkMode.Never, WorldTransform = new Transform( at.Position + Vector3.Up * Metre * 0.3f, at.Rotation ) };
 		// Its top is a hand above where the game has the player stand: the real floors lie from 0.1 m above that to 0.5 m
 		// below, so when this one goes nobody is stuck in the real one.
-		var floor = new GameObject( go, true, "floor until the district stands" ) { WorldPosition = at.Position + Vector3.Up * Metre * (0.15f - 0.25f), WorldRotation = Rotation.Identity };
+		var floor = new GameObject( go, true, "floor until the district stands" ) { NetworkMode = NetworkMode.Never, WorldPosition = at.Position + Vector3.Up * Metre * (0.15f - 0.25f), WorldRotation = Rotation.Identity };
 		var box = floor.AddComponent<BoxCollider>();
 		box.Scale = new Vector3( 30, 30, 0.5f ) * Metre;
 		box.Static = true;
@@ -87,7 +87,7 @@ public sealed class CatalystPlaces
 		{
 			var m = k.Transform;
 			var up = MeshSetModelLoader.ToSbox( new( m.M21, m.M22, m.M23 ) ).Normal; var forward = MeshSetModelLoader.ToSbox( new( m.M31, m.M32, m.M33 ) ).Normal;
-			var go = new GameObject( zones, true, name ) { WorldPosition = MeshSetModelLoader.ToSbox( m.Translation ) * Metre, WorldRotation = Rotation.LookAt( forward, up ) };
+			var go = new GameObject( zones, true, name ) { NetworkMode = NetworkMode.Never, WorldPosition = MeshSetModelLoader.ToSbox( m.Translation ) * Metre, WorldRotation = Rotation.LookAt( forward, up ) };
 			var box = go.AddComponent<BoxCollider>();
 			box.Scale = new Vector3( k.HalfExtents.Z, k.HalfExtents.X, k.HalfExtents.Y ) * 2 * Metre;
 			Hurt( go, box );
@@ -96,7 +96,7 @@ public sealed class CatalystPlaces
 		float bottom = k.Outline.Min( p => p.Y );
 		foreach ( var (a, b, c) in KillVolume.Triangles( k.Outline ) )
 		{
-			var go = new GameObject( zones, true, name );
+			var go = new GameObject( zones, true, name ) { NetworkMode = NetworkMode.Never };
 			var hull = go.AddComponent<HullCollider>( false );
 			hull.Type = HullCollider.PrimitiveType.Points;
 			var middle = (a + b + c) / 3; middle.Y = bottom;

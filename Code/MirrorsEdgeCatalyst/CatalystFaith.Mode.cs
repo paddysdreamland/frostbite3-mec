@@ -688,7 +688,7 @@ public sealed partial class CatalystFaithMode : MoveMode
 			wornViewRoot = new GameObject( GameObject, true, "s&box body (first person)" ) { NetworkMode = NetworkMode.Never }; wornView = null;
 			foreach ( var r in parts.OrderBy( r => r == worn ? 0 : 1 ) )
 			{
-				var c = new GameObject( wornViewRoot, true, r.GameObject.Name + "_1p" ).AddComponent<SkinnedModelRenderer>();
+				var c = new GameObject( wornViewRoot, true, r.GameObject.Name + "_1p" ) { NetworkMode = NetworkMode.Never }.AddComponent<SkinnedModelRenderer>();
 				c.UseAnimGraph = false; c.Model = r.Model; c.MaterialOverride = r.MaterialOverride; c.Tint = r.Tint; c.BodyGroups = r.BodyGroups; c.MaterialGroup = r.MaterialGroup;
 				c.RenderType = ModelRenderer.ShadowRenderType.Off;   // the body itself casts the shadow
 				if ( r == worn ) wornView = c; else c.BoneMergeTarget = wornView;
@@ -1431,7 +1431,9 @@ public sealed partial class CatalystFaithMode : MoveMode
 			foreach ( var r in View ) if ( r.IsValid() ) r.Enabled = firstPerson;
 			foreach ( var c in Body.Components.GetAll<FrostbiteCharacterCloth>( FindMode.EverythingInDescendants ) ) c.ShadowOnly = firstPerson;
 		}
-		try { Pose(); } catch ( Exception e ) { if ( !reported ) { reported = true; Log.Warning( $"Faith: pose failed: {e}" ); } }
+		// on another player's machine: her pose as her own machine sends it; when none has come for a while, as before (CatalystFaith.Network.cs)
+		if ( shownPoses.Count > 0 && (!IsProxy || Time.Now - poseGotAt > PoseGone) ) shownPoses.Clear();
+		try { if ( IsProxy && shownPoses.Count > 0 ) PoseShown(); else Pose(); } catch ( Exception e ) { if ( !reported ) { reported = true; Log.Warning( $"Faith: pose failed: {e}" ); } }
 	}
 
 	// ---- her pose ----
@@ -1512,12 +1514,7 @@ public sealed partial class CatalystFaithMode : MoveMode
 		if ( !FaithPoses.Ready || FaithPoses.Bones is null ) return;
 		var m = Animated.SceneModel; if ( m is null || !m.IsValid() || Animated.Model is null ) return;
 		int bones = FaithPoses.Bones.Length;
-		if ( boned != Animated.Model || boneOf is null )
-		{
-			boned = Animated.Model; boneOf = FaithPoses.Bones.Select( n => boned.Bones.GetBone( n )?.Index ?? -1 ).ToArray();
-			camera = Array.IndexOf( FaithPoses.Bones, "CameraJoint" ); model = new Transform[bones]; locals = new Transform[bones];
-			pose = new FaithPoseSum( bones ); target = new FaithPoseSum( bones );
-		}
+		EnsureBones();
 		float dt = Time.Delta;
 		// what she does: in the air the clip the jump or fall chose; on her floor the stand or a locomotion node
 		var flat = velocity with { z = 0 }; float speed = flat.Length;
@@ -1714,6 +1711,7 @@ public sealed partial class CatalystFaithMode : MoveMode
 		HandsIk( dt );
 		var third = modelFeet is not null && modelFeet.Length == bones ? modelFeet : model;
 		for ( int b = 0; b < bones; b++ ) if ( boneOf[b] >= 0 ) m.SetBoneOverride( boneOf[b], third[b] );
+		SendPose( third, hang != Hangs.None || rail != Rails.None || vault is not null );   // to the other players (CatalystFaith.Network.cs)
 		foreach ( var r in Parts.Concat( View ) )
 		{
 			if ( !r.IsValid() || r == Animated || !r.Enabled || r.Model is null || r.SceneModel is not { } pm || !pm.IsValid() ) continue;

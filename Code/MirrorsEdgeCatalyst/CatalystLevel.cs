@@ -382,7 +382,7 @@ public sealed class CatalystLevel : FrostbiteLevel
 		var (bottom, top) = (MeshSetModelLoader.ToSbox( c.Bottom ) * MeshSetModelLoader.MetresToUnits, MeshSetModelLoader.ToSbox( c.Top ) * MeshSetModelLoader.MetresToUnits);
 		var up = (top - bottom).Normal; var away = MeshSetModelLoader.ToSbox( c.Normal ); away = (away - up * away.Dot( up )).Normal; if ( away.Length < 0.5f ) away = Vector3.Cross( up, Vector3.Right ).Normal;
 		float height = top.Distance( bottom ) + 0.5f * MeshSetModelLoader.MetresToUnits;
-		var go = new GameObject( parent, true, c.Pipe ? "pipe to climb" : "ladder" ) { WorldPosition = bottom + up * height / 2 + away * 0.25f * MeshSetModelLoader.MetresToUnits, WorldRotation = Rotation.LookAt( away, up ) };
+		var go = new GameObject( parent, true, c.Pipe ? "pipe to climb" : "ladder" ) { NetworkMode = NetworkMode.Never, WorldPosition = bottom + up * height / 2 + away * 0.25f * MeshSetModelLoader.MetresToUnits, WorldRotation = Rotation.LookAt( away, up ) };
 		go.Tags.Add( "ladder" ); var box = go.AddComponent<BoxCollider>(); box.IsTrigger = true; box.Static = true; box.Scale = new Vector3( 0.7f, 0.9f, 0 ) * MeshSetModelLoader.MetresToUnits + Vector3.Up * height;
 	}
 
@@ -512,13 +512,21 @@ public sealed class CatalystLevel : FrostbiteLevel
 		foreach ( var name in wanted )
 		{
 			if ( bundles.ContainsKey( name ) || !mount.Frostbite.Ebx.ContainsKey( name ) ) continue;
-			var bundle = new Bundle { Name = name, Root = new GameObject( GameObject, true, name[(name.LastIndexOf( '/' ) + 1)..] ) };
+			var bundle = new Bundle { Name = name, Root = new GameObject( GameObject, true, name[(name.LastIndexOf( '/' ) + 1)..] ) { NetworkMode = NetworkMode.Never } };
 			bundles[name] = bundle;
 			_ = ReadBundle( bundle );
 		}
 
 		SortQueue();
 	}
+
+	/// <summary>
+	/// A zone whose reading has waited on other threads and should not go on: the level is gone, or its zone's objects are not in the level's
+	/// scene any more. Joining a server swaps the scene while zones are still being read; one that went on put its objects under the old
+	/// scene's ("Can't parent to a GameObject in a different Scene", a client's log 2026-12-23: that zone never stood). The new scene's level
+	/// reads it again.
+	/// </summary>
+	bool Stale( Bundle bundle ) => !IsValid || !bundle.Root.IsValid() || bundle.Root.Scene != Scene;
 
 	async Task ReadBundle( Bundle bundle )
 	{
@@ -536,7 +544,7 @@ public sealed class CatalystLevel : FrostbiteLevel
 				(Levels.ReadSubWorld( mount.Frostbite, bundle.Name, transform ),
 				 Layers ? Levels.ReadLayers( mount.Frostbite, bundle.Name, transform, null, Lights ? layerLights : null, Collision ? layerBoxes : null, layerReflections, layerWinds, layerMoves, Ladders ? layerClimbs : null, StandingEffects || LampFlares || Volumetrics || Announcements || SecurityCameras || LairCharacters ? layerExtras : null ) : new List<Placement>()) );
 			if ( Layers ) layerSounds = await Background.Run( () => Frostbite3.MirrorsEdgeCatalyst.Data.Ambience.InPrefabs( mount.Frostbite, bundle.Name, transform ) );
-			if ( !IsValid ) return;   // the level is gone; do not start its light again
+			if ( Stale( bundle ) ) return;   // the level is gone (or its zone is in another scene now); do not start its light again
 			// cloth and what is not part of the static world have no place in the light maps, and the light data counts on the others' order
 			layerProps.RemoveAll( p => p.Hidden );
 			var placements = world.Placements.Concat( layerProps.Where( p => !p.Cloth && !p.Loose && p.Carrier is null ) ).ToList(); var cloths = layerProps.Where( p => p.Cloth || p.Loose || p.Carrier is not null ).ToList();   // doors stay among the static: shut, they are lit like the wall they are in
@@ -549,7 +557,7 @@ public sealed class CatalystLevel : FrostbiteLevel
 				foreach ( var p in placements.Concat( cloths ).Where( p => p.Variation != 0 ).DistinctBy( p => (p.Blueprint ?? p.Mesh, p.Variation) ) )
 					if ( (Blueprints.Resolve( game.Frostbite, p.Blueprint )?.MeshName ?? p.Mesh) is { } mesh ) Variations.Prepare( game, mesh, p.Variation );
 			} );
-			if ( !IsValid ) return;
+			if ( Stale( bundle ) ) return;
 			if ( !bundles.TryGetValue( bundle.Name, out var current ) || current != bundle ) { enlighten.Unload( bundle.Name ); return; } // unwanted meanwhile
 			reflectionVolumes[bundle.Name] = layerReflections;
 			reflections?.Add( bundle.Name, layerReflections );
@@ -571,22 +579,22 @@ public sealed class CatalystLevel : FrostbiteLevel
 			// Faith's ladders and pipes (CatalystRails.cs): one holder per zone, registered while it is enabled; Sandbox's own player keeps the triggers
 			if ( layerClimbs.Any( c => !c.FreeClimb ) )
 			{
-				var rails = new GameObject( bundle.Root, true, "ladders and pipes" ).AddComponent<CatalystRails>();
+				var rails = new GameObject( bundle.Root, true, "ladders and pipes" ) { NetworkMode = NetworkMode.Never }.AddComponent<CatalystRails>();
 				foreach ( var c in layerClimbs.Where( c => !c.FreeClimb ) ) rails.Add( MeshSetModelLoader.ToSbox( c.Bottom ) * MeshSetModelLoader.MetresToUnits, MeshSetModelLoader.ToSbox( c.Top ) * MeshSetModelLoader.MetresToUnits, MeshSetModelLoader.ToSbox( c.Normal ), c.Pipe, c.ExitAtStart, c.ExitAtEnd );
 			}
 			// the free-climb lines (the climbing modules' rungs): one holder per zone, registered while it is enabled (CatalystFreeClimb.cs)
 			if ( layerClimbs.Any( c => c.FreeClimb ) )
 			{
-				var holder = new GameObject( bundle.Root, true, "free climb lines" ).AddComponent<CatalystFreeClimb>();
+				var holder = new GameObject( bundle.Root, true, "free climb lines" ) { NetworkMode = NetworkMode.Never }.AddComponent<CatalystFreeClimb>();
 				foreach ( var c in layerClimbs.Where( c => c.FreeClimb ) ) holder.Add( MeshSetModelLoader.ToSbox( c.Bottom ) * MeshSetModelLoader.MetresToUnits, MeshSetModelLoader.ToSbox( c.Top ) * MeshSetModelLoader.MetresToUnits );
 			}
 			// the characters this sub-level spawns, and their habitats' logic (Noah, Rebecca, Plastic ...)
-			if ( LairCharacters && await Background.Run( () => Lair( mount.Frostbite, bundle.Name, transform ) ) is { } logic && bundle.Root.IsValid() && bundles.TryGetValue( bundle.Name, out var still ) && still == bundle )
+			if ( LairCharacters && await Background.Run( () => Lair( mount.Frostbite, bundle.Name, transform ) ) is { } logic && !Stale( bundle ) && bundles.TryGetValue( bundle.Name, out var still ) && still == bundle )
 			{ var h = bundle.Root.AddComponent<CatalystHabitats>( false ); (h.Graph, h.Mount, h.Level, h.Load) = (logic, mount, bundle.Name, blueprint => LoadModel( $"mount://{mount.Ident}/{blueprint}.vmdl" )); h.Enabled = true; }
 			// the city's workers at their work (construction: welding, hammering, a foreman), each spot's prefab run as a little habitat (CatalystHabitats.Dress)
 			if ( LairCharacters ) foreach ( var (prefab, at) in layerExtras.Workers )
 			{
-				var spot = await Background.Run( () => LogicGraph.Load( mount.Frostbite, prefab, at, Random.Shared.Next() ) ); if ( !bundle.Root.IsValid() ) break;
+				var spot = await Background.Run( () => LogicGraph.Load( mount.Frostbite, prefab, at, Random.Shared.Next() ) ); if ( Stale( bundle ) ) break;
 				var go = new GameObject( bundle.Root, true, "worker" ) { NetworkMode = NetworkMode.Never };
 				var h = go.AddComponent<CatalystHabitats>( false ); (h.Graph, h.Mount, h.Level, h.Load, h.Dress) = (spot, mount, CatalystHabitats.WorkersAnimations, blueprint => LoadModel( $"mount://{mount.Ident}/{blueprint}.vmdl" ), CatalystHabitats.Workers); h.Enabled = true;
 			}
@@ -603,7 +611,7 @@ public sealed class CatalystLevel : FrostbiteLevel
 			if ( LampFlares ) foreach ( var f in layerExtras.Flares )
 			{
 				if ( f.Carrier is null ) { FrostbiteLamp.Put( mount, f.Flare, bundle.Root, ToTransform( f.On * f.Transform ) ); continue; }
-				var rides = new GameObject( bundle.Root, true, "lamp" ) { WorldTransform = ToTransform( f.Transform ).WithScale( 1 ) }; FrostbiteLamp.Put( mount, f.Flare, rides, ToTransform( f.On * f.Transform ) ); motions.Add( rides, f.Carrier, f.Transform );
+				var rides = new GameObject( bundle.Root, true, "lamp" ) { NetworkMode = NetworkMode.Never, WorldTransform = ToTransform( f.Transform ).WithScale( 1 ) }; FrostbiteLamp.Put( mount, f.Flare, rides, ToTransform( f.On * f.Transform ) ); motions.Add( rides, f.Carrier, f.Transform );
 			}
 			foreach ( var l in layerLights )
 				if ( RadiosityLights || !l.RadiosityOnly )
@@ -659,7 +667,7 @@ public sealed class CatalystLevel : FrostbiteLevel
 			if ( model is null || model.IsError || !p.Bundle.Root.IsValid() ) continue;
 
 			p.Bundle.Models.Add( key );
-			var go = new GameObject( p.Bundle.Root, true, model.ResourceName ) { WorldTransform = Unmirrored( p.Transform ) };
+			var go = new GameObject( p.Bundle.Root, true, model.ResourceName ) { NetworkMode = NetworkMode.Never, WorldTransform = Unmirrored( p.Transform ) };
 			var renderer = go.AddComponent<ModelRenderer>();
 			renderer.Model = model;
 			if ( p.Variation != 0 ) Variations.Apply( mount, renderer, p.Variation ); LiftedMaterials.Settle( mount, renderer );
@@ -726,7 +734,7 @@ public sealed class CatalystLevel : FrostbiteLevel
 		var up = MeshSetModelLoader.ToSbox( new SysVec3( m.M21, m.M22, m.M23 ) ).Normal;
 		var forward = MeshSetModelLoader.ToSbox( new SysVec3( m.M31, m.M32, m.M33 ) ).Normal;
 		var go = new GameObject( parent, true, $"{l.Kind} light (group {l.Group})" )
-		{
+		{ NetworkMode = NetworkMode.Never,
 			WorldPosition = MeshSetModelLoader.ToSbox( m.Translation ) * MeshSetModelLoader.MetresToUnits,
 			WorldRotation = Rotation.LookAt( -forward, up ),
 		};
@@ -805,7 +813,7 @@ public sealed class CatalystLevel : FrostbiteLevel
 				continue;
 			}
 			if ( !show ) continue;
-			root = new GameObject( GameObject, true, $"vista {vistaControl.Zones[i].Bundle ?? i.ToString()}" );
+			root = new GameObject( GameObject, true, $"vista {vistaControl.Zones[i].Bundle ?? i.ToString()}" ) { NetworkMode = NetworkMode.Never };
 			vistaRoots[i] = root;
 			_ = SpawnVista( root, objects );
 		}
@@ -819,7 +827,7 @@ public sealed class CatalystLevel : FrostbiteLevel
 			var model = await LoadModel( $"mount://{mount.Ident}/{blueprint}.vmdl", placed.Scale.y < 0 );
 			if ( !root.IsValid() ) return;
 			if ( model is null || model.IsError ) continue;
-			var go = new GameObject( root, true, model.ResourceName ) { WorldTransform = Unmirrored( placed ) };
+			var go = new GameObject( root, true, model.ResourceName ) { NetworkMode = NetworkMode.Never, WorldTransform = Unmirrored( placed ) };
 			go.AddComponent<ModelRenderer>().Model = model; // render only: vista blueprints carry no Havok data
 		}
 	}
@@ -834,7 +842,7 @@ public sealed class CatalystLevel : FrostbiteLevel
 		var up = MeshSetModelLoader.ToSbox( new SysVec3( m.M21, m.M22, m.M23 ) ).Normal;
 		var forward = MeshSetModelLoader.ToSbox( new SysVec3( m.M31, m.M32, m.M33 ) ).Normal;
 		var go = new GameObject( parent, true, $"collision box ({b.Layer})" )
-		{
+		{ NetworkMode = NetworkMode.Never,
 			WorldPosition = MeshSetModelLoader.ToSbox( m.Translation ) * MeshSetModelLoader.MetresToUnits,
 			WorldRotation = Rotation.LookAt( forward, up ),
 		};

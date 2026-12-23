@@ -33,9 +33,9 @@ public sealed class CatalystSpawnIcon : Component, Component.ExecuteInEditor
 	/// <summary>Adds the card with this model on it, and the camera that frames it, to a prefab being built.</summary>
 	public static void Add( GameObject root, Model card )
 	{
-		var holder = new GameObject( root, false, "spawn icon" );
+		var holder = new GameObject( root, false, "spawn icon" ) { NetworkMode = NetworkMode.Never };
 		var r = holder.AddComponent<ModelRenderer>(); r.Model = card; r.RenderType = ModelRenderer.ShadowRenderType.Off;
-		var camera = new GameObject( root, true, "spawn icon camera" ).AddComponent<ThumbnailCamera>();
+		var camera = new GameObject( root, true, "spawn icon camera" ) { NetworkMode = NetworkMode.Never }.AddComponent<ThumbnailCamera>();
 		camera.FieldOfView = FieldOfView; camera.FitToBounds = false; camera.Padding = 0; camera.Zoom = 1; camera.Focus = Vector2.Zero;
 		// the card is named after the component has woken, so nothing switches it on here
 		root.AddComponent<CatalystSpawnIcon>().Card = holder;

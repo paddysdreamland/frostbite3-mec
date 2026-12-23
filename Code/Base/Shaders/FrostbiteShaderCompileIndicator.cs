@@ -320,7 +320,7 @@ public sealed class FrostbiteShaderCompileIndicator : PanelComponent
 		if ( scene is null || !scene.IsValid() ) return null;
 		var existing = scene.GetAllComponents<FrostbiteShaderCompileIndicator>().FirstOrDefault( i => !i.Preview );
 		if ( existing is not null ) return existing;
-		var go = new GameObject( scene, true, "Catalyst Shader Indicator" );
+		var go = new GameObject( scene, true, "Catalyst Shader Indicator" ) { NetworkMode = NetworkMode.Never };
 		go.Flags |= GameObjectFlags.NotSaved | GameObjectFlags.Hidden;
 		return go.AddComponent<FrostbiteShaderCompileIndicator>();
 	}

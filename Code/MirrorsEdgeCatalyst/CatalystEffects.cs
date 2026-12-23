@@ -93,7 +93,7 @@ public sealed partial class CatalystEffects : GameObjectSystem<CatalystEffects>
 		if ( p.Lamps is null )
 		{
 			if ( !p.Effect.Read.IsCompletedSuccessfully || p.Effect.Read.Result is not { } fx ) return; p.Lamps = new(); if ( fx.Lights.Count == 0 || p.Stopped ) return;
-			foreach ( var l in fx.Lights ) { var go = new GameObject( true, "fx light" ) { NetworkMode = NetworkMode.Never }; go.Flags |= GameObjectFlags.NotSaved | GameObjectFlags.NotNetworked; var lamp = go.AddComponent<PointLight>(); lamp.Shadows = false; lamp.Radius = l.Radius * Metre; lamp.LightColor = Color.Black; p.Lamps.Add( (l, lamp, [1]) ); }
+			foreach ( var l in fx.Lights ) { var go = new GameObject( Scene, true, "fx light" ) { NetworkMode = NetworkMode.Never }; go.Flags |= GameObjectFlags.NotSaved | GameObjectFlags.NotNetworked; var lamp = go.AddComponent<PointLight>(); lamp.Shadows = false; lamp.Radius = l.Radius * Metre; lamp.LightColor = Color.Black; p.Lamps.Add( (l, lamp, [1]) ); }
 		}
 		if ( p.Lamps.Count == 0 ) return; p.Lit += dt; bool endless = p.Endless, any = false; float unit = Unit == 1 ? Usual : Unit;
 		foreach ( var (l, lamp, chance) in p.Lamps )
@@ -157,7 +157,7 @@ public sealed partial class CatalystEffects : GameObjectSystem<CatalystEffects>
 		for ( int i = 0; i < s.Parts.Count; i++ )
 		{
 			if ( b.Pieces[i] is not { IsError: false } model ) continue; var (place, goes) = s.Parts[i]; goes *= new Vec( 1 + s.Varies.X * Either(), 1 + s.Varies.Y * Either(), 1 + s.Varies.Z * Either() );
-			var go = new GameObject( true, "shard" ) { NetworkMode = NetworkMode.Never, WorldTransform = new( at.PointToWorld( By( place ) ), at.Rotation ) }; go.Flags |= GameObjectFlags.NotSaved | GameObjectFlags.NotNetworked; LetBy( go ); var seen = go.AddComponent<ModelRenderer>(); seen.Model = model; LiftedMaterials.Settle( host, seen );
+			var go = new GameObject( Scene, true, "shard" ) { NetworkMode = NetworkMode.Never, WorldTransform = new( at.PointToWorld( By( place ) ), at.Rotation ) }; go.Flags |= GameObjectFlags.NotSaved | GameObjectFlags.NotNetworked; LetBy( go ); var seen = go.AddComponent<ModelRenderer>(); seen.Model = model; LiftedMaterials.Settle( host, seen );
 			var box = go.AddComponent<BoxCollider>(); box.Center = model.Bounds.Center; box.Scale = Vector3.Max( model.Bounds.Size, 0.4f ); var body = go.AddComponent<Rigidbody>(); body.MassOverride = 0.2f; body.EnableImpactDamage = false; body.Velocity = at.Rotation * By( goes ); body.AngularVelocity = new( s.Spins.X * Either(), s.Spins.Y * Either(), s.Spins.Z * Either() );
 			go.AddComponent<TemporaryEffect>().DestroyAfterSeconds = 12;
 		}

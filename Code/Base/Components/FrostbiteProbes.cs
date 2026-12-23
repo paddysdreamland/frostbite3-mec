@@ -179,7 +179,7 @@ sealed class FrostbiteProbes
 		state.Update3D( active, 0, 0, 0, CountX, CountY, CountZ );
 		if ( !volume.IsValid() )
 		{
-			holder = new GameObject( scene, true, "Catalyst probes" ) { Flags = GameObjectFlags.NotSaved };
+			holder = new GameObject( scene, true, "Catalyst probes" ) { NetworkMode = NetworkMode.Never, Flags = GameObjectFlags.NotSaved };
 			volume = holder.AddComponent<IndirectLightVolume>( false );
 			// a hair short of whole steps: the count is rounded up
 			volume.Bounds = new BBox( Vector3.Zero, new Vector3( CountX - 1, CountY - 1, CountZ - 1 ) * Step - 0.01f );

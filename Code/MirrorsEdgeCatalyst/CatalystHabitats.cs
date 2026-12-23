@@ -179,7 +179,7 @@ public sealed partial class CatalystHabitats : Component
 			// every part on the body's skeleton: one character has one
 			var model = i == 0 ? MeshSetModelLoader.Make( Mount, meshes[i], $"habitat/{template}/{i}", read.Select( c => c.Motion ).ToList(), on: body ) : MeshSetModelLoader.Make( Mount, meshes[i], $"habitat/{template}/{i}", follows: true, on: body );
 			if ( model is null || model.IsError ) continue;
-			var r = new GameObject( root, true, i == 0 ? "body" : "body" + i ).AddComponent<SkinnedModelRenderer>(); r.UseAnimGraph = false; r.Model = model; LiftedMaterials.Settle( Mount, r );
+			var r = new GameObject( root, true, i == 0 ? "body" : "body" + i ) { NetworkMode = NetworkMode.Never }.AddComponent<SkinnedModelRenderer>(); r.UseAnimGraph = false; r.Model = model; LiftedMaterials.Settle( Mount, r );
 			if ( first is null ) first = r; else r.BoneMergeTarget = first;
 		}
 		if ( first is null ) { root.Destroy(); return; }

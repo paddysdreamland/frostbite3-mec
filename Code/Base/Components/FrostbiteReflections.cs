@@ -54,8 +54,8 @@ sealed class FrostbiteReflections : IDisposable
 	public FrostbiteReflections( Scene scene, GameObject parent )
 	{
 		this.scene = scene;
-		root = new GameObject( parent, true, "reflections" );
-		var eye = new GameObject( root, true, "capture camera" );
+		root = new GameObject( parent, true, "reflections" ) { NetworkMode = NetworkMode.Never };
+		var eye = new GameObject( root, true, "capture camera" ) { NetworkMode = NetworkMode.Never };
 		camera = eye.AddComponent<CameraComponent>( false );
 		camera.IsMainCamera = false; camera.Priority = -200; camera.FieldOfView = 90; camera.DisableAntiAliasing = true;
 		camera.BackgroundColor = Color.Black;
@@ -194,7 +194,7 @@ sealed class FrostbiteReflections : IDisposable
 
 	EnvmapProbe MakeProbe( string name, Vector3 position, Rotation rotation, BBox box, float feather, int priority, Texture cube )
 	{
-		var go = new GameObject( root, true, name ) { WorldPosition = position, WorldRotation = rotation };
+		var go = new GameObject( root, true, name ) { NetworkMode = NetworkMode.Never, WorldPosition = position, WorldRotation = rotation };
 		var probe = go.AddComponent<EnvmapProbe>( false );
 		probe.Mode = EnvmapProbe.EnvmapProbeMode.CustomTexture;
 		probe.Projection = SceneCubemap.ProjectionMode.Box;

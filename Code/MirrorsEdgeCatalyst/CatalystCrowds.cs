@@ -164,11 +164,11 @@ sealed class CatalystCrowds : IDisposable
 			// the models are there, so the clips have been read
 			men = clip( f.Flow.MaleClip.Controller, f.Flow.MaleClip.Skeleton ); women = clip( f.Flow.FemaleClip.Controller, f.Flow.FemaleClip.Skeleton );
 		}
-		f.Root = new GameObject( root, true, f.Flow.Crowd );
+		f.Root = new GameObject( root, true, f.Flow.Crowd ) { NetworkMode = NetworkMode.Never };
 		var members = new Body[simulation.Members.Length];
 		for ( int i = 0; i < members.Length; i++ )
 		{
-			var m = simulation.Members[i]; var go = new GameObject( f.Root, false, "member" );
+			var m = simulation.Members[i]; var go = new GameObject( f.Root, false, "member" ) { NetworkMode = NetworkMode.Never };
 			members[i] = new Body { Object = go, Clip = m.Female ? women : men, Offset = Game.Random.Float( MaxAnimationOffset ), Skins = new() };
 			for ( int s = 0; s < m.Look.Length; s++ )
 			{
