@@ -1,0 +1,9 @@
+Mirror's Edge Catalyst mount - third-party notices
+
+Nothing from Mirror's Edge Catalyst ships with this mount. Models, textures, shaders and data are read from your own
+installation of the game when you use it, and stay on your machine.
+
+Lato (Assets/fonts/Lato-Medium.ttf)
+  The typeface Catalyst's own interface uses, included here so the mount's messages match it. Lato 2.015 by
+  Lukasz Dziedzic (tyPoland), from its official release. Copyright (c) 2010-2015 Lukasz Dziedzic, with Reserved Font
+  Name Lato. Licensed under the SIL Open Font License, Version 1.1: see Assets/fonts/Lato-OFL.txt.

@@ -1,0 +1,16 @@
+.vs/
+obj/
+bin/
+Code/obj/
+Tools/Probe/bin/
+Tools/Probe/obj/
+
+# cloud files, caches, and shaders compiled from the local Catalyst install: never commit or publish
+.sbox/
+
+# compiled resources (s&box rebuilds them; some were built from files that must not ship), and per-machine settings
+*_c
+.vscode/
+**/Properties/launchSettings.json
+*.user
+*.scene_d

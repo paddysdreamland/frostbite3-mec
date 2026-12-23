@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    A small window that plays the Downtown club's music (me_music_diegetic_club2) while it is open.
+    The track is no recording: the patch makes it. This runs the patch with the mount's own sound code,
+    compiled unchanged from Code/Formats (as Tools/Probe does), reading the local Catalyst install.
+  -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+    <RootNamespace>ClubMusic</RootNamespace>
+    <AssemblyName>ClubMusic</AssemblyName>
+    <!-- the mount's sources carry their own warnings; they are not this tool's to fix -->
+    <NoWarn>$(NoWarn);CS0168;CS0169;CS0219;CS0414;CS0649;CS8321;CA1416</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- WinForms' implicit usings would clash with names in the mount's code (Color, Timer, ...); this tool's own files name theirs -->
+    <Using Remove="System.Windows.Forms" />
+    <Using Remove="System.Drawing" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="../../Code/Formats/**/*.cs" />
+    <Compile Include="../../Code/MirrorsEdgeCatalyst/Data/**/*.cs" />
+    <Compile Include="../../Code/ShaderLift/**/*.cs" />
+    <!-- read by the editor to tell which of the patch's numbers the voice reads at all (PatchEdits) -->
+    <EmbeddedResource Include="../../Code/Formats/SoundGraphVoice.cs" LogicalName="SoundGraphVoice.cs" />
+    <EmbeddedResource Include="../../Code/Formats/SoundGraph.cs" LogicalName="SoundGraph.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="BCnEncoder.Net" Version="2.3.0" />
+    <PackageReference Include="System.IO.Hashing" Version="9.0.0" />
+    <PackageReference Include="NAudio.WinMM" Version="2.2.1" />
+  </ItemGroup>
+</Project>

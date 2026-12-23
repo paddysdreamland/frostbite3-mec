@@ -1,0 +1,6 @@
+Animations	CrouchJumpNoStand	Faith Controller: Attempting to jump with a ceiling above while crouched.
+Animations	Die	Faith's animation when on the ground
+Animations	DieInAir	Faith's animation when in the air
+Animations	Face_Dead	This is a face pose that gets applied onto ragdolls/corpses, animation-less characters have a reference face pose that stretches out the eye lids and lips, something that shouldn't be seen in gameplay itself
+Animations	JumpFastLoop	Faith Controller: This animation does not loop in Catalyst. Check.
+Animations	JumpFastLoopReversed	Faith Controller: This animation does not loop in Catalyst. Check.

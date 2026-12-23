@@ -1,0 +1,64 @@
+// Catalyst's fog values as the scene carries them: CatalystLevel sets CatalystFog_* on the scene each frame, for the mount's
+// own shaders (fog.shader, sky.shader) and for the lifted transparent ones, which get this same block
+// from ShaderLift (Includes.CatalystFog). Off where no Catalyst level sets them.
+#ifndef CATALYST_FOG_SCENE
+#define CATALYST_FOG_SCENE
+
+#include "fog_common.slang"
+
+float3 CatalystFog_Rayleigh < Attribute( "CatalystFog_Rayleigh" ); Default3( 5.8e-6, 13.5e-6, 33.1e-6 ); >;
+float CatalystFog_Mie < Attribute( "CatalystFog_Mie" ); Default( 4e-6 ); >;
+float CatalystFog_MieG < Attribute( "CatalystFog_MieG" ); Default( 0.854 ); >;
+float CatalystFog_RayleighHeight < Attribute( "CatalystFog_RayleighHeight" ); Default( 10000 ); >;
+float CatalystFog_MieHeight < Attribute( "CatalystFog_MieHeight" ); Default( 1200 ); >;
+float3 CatalystFog_AirExtinction < Attribute( "CatalystFog_AirExtinction" ); Default3( 1.265e-5, 3.0e-5, 3.38e-5 ); >;
+float CatalystFog_MieExtinction < Attribute( "CatalystFog_MieExtinction" ); Default( 1.111 ); >;
+float CatalystFog_PlanetRadius < Attribute( "CatalystFog_PlanetRadius" ); Default( 6390000 ); >;
+float CatalystFog_AtmosphereRadius < Attribute( "CatalystFog_AtmosphereRadius" ); Default( 6480000 ); >;
+float3 CatalystFog_RayleighPolarization < Attribute( "CatalystFog_RayleighPolarization" ); Default3( 1, 1, 1 ); >;
+float3 CatalystFog_MiePolarization < Attribute( "CatalystFog_MiePolarization" ); Default3( 0, 0, 0 ); >;
+float CatalystFog_AerialPerspectiveScale < Attribute( "CatalystFog_AerialPerspectiveScale" ); Default( 2.5 ); >;
+float CatalystFog_FogStartDistance < Attribute( "CatalystFog_FogStartDistance" ); Default( 0 ); >;
+float3 CatalystFog_HeightFogColorMult < Attribute( "CatalystFog_HeightFogColorMult" ); Default3( 1, 1, 1 ); >;
+float3 CatalystFog_HeightFogColorAdd < Attribute( "CatalystFog_HeightFogColorAdd" ); Default3( 0, 0, 0 ); >;
+float CatalystFog_MinHeightFogTransmittance < Attribute( "CatalystFog_MinHeightFogTransmittance" ); Default( 0 ); >;
+float3 CatalystFog_SunDirection < Attribute( "CatalystFog_SunDirection" ); Default3( 0, 0, 1 ); >;
+float3 CatalystFog_SunColor < Attribute( "CatalystFog_SunColor" ); Default3( 0, 0, 0 ); >;
+float3 CatalystFog_MoonDirection < Attribute( "CatalystFog_MoonDirection" ); Default3( 0, 0, -1 ); >;
+float3 CatalystFog_MoonColor < Attribute( "CatalystFog_MoonColor" ); Default3( 0, 0, 0 ); >;
+float3 CatalystFog_HorizonSunRayleigh < Attribute( "CatalystFog_HorizonSunRayleigh" ); Default3( 0, 0, 0 ); >;
+float3 CatalystFog_HorizonSunMie < Attribute( "CatalystFog_HorizonSunMie" ); Default3( 0, 0, 0 ); >;
+float3 CatalystFog_HorizonMoonRayleigh < Attribute( "CatalystFog_HorizonMoonRayleigh" ); Default3( 0, 0, 0 ); >;
+float3 CatalystFog_HorizonMoonMie < Attribute( "CatalystFog_HorizonMoonMie" ); Default3( 0, 0, 0 ); >;
+float CatalystFog_HeightFogEnable < Attribute( "CatalystFog_HeightFogEnable" ); Default( 1 ); >;
+float CatalystFog_HeightFogAltitude < Attribute( "CatalystFog_HeightFogAltitude" ); Default( 0 ); >;
+float CatalystFog_HeightFogDepth < Attribute( "CatalystFog_HeightFogDepth" ); Default( 180 ); >;
+float CatalystFog_HeightFogVisibilityRange < Attribute( "CatalystFog_HeightFogVisibilityRange" ); Default( 6000 ); >;
+float CatalystFog_HeightFogSoftness < Attribute( "CatalystFog_HeightFogSoftness" ); Default( 0.4 ); >;
+float CatalystFog_FogEnable < Attribute( "CatalystFog_FogEnable" ); Default( 0 ); >;   // off where no Catalyst level sets it
+float CatalystFog_MetresPerUnit < Attribute( "CatalystFog_MetresPerUnit" ); Default( 0.0266667 ); >;
+float CatalystFog_GroundAltitude < Attribute( "CatalystFog_GroundAltitude" ); Default( 0 ); >;
+
+CatalystFogParams CatalystFog_Params()
+{
+	CatalystFogParams P;
+	P.Rayleigh = CatalystFog_Rayleigh; P.Mie = CatalystFog_Mie; P.MieG = CatalystFog_MieG;
+	P.RayleighHeight = CatalystFog_RayleighHeight; P.MieHeight = CatalystFog_MieHeight;
+	P.AirExtinction = CatalystFog_AirExtinction; P.MieExtinction = CatalystFog_MieExtinction;
+	P.PlanetRadius = CatalystFog_PlanetRadius; P.AtmosphereRadius = CatalystFog_AtmosphereRadius;
+	P.RayleighPolarization = CatalystFog_RayleighPolarization; P.MiePolarization = CatalystFog_MiePolarization;
+	P.AerialPerspectiveScale = CatalystFog_AerialPerspectiveScale; P.FogStartDistance = CatalystFog_FogStartDistance;
+	P.HeightFogColorMult = CatalystFog_HeightFogColorMult; P.HeightFogColorAdd = CatalystFog_HeightFogColorAdd;
+	P.MinHeightFogTransmittance = CatalystFog_MinHeightFogTransmittance;
+	P.SunDirection = CatalystFog_SunDirection; P.SunColor = CatalystFog_SunColor;
+	P.MoonDirection = CatalystFog_MoonDirection; P.MoonColor = CatalystFog_MoonColor;
+	P.HorizonSunRayleigh = CatalystFog_HorizonSunRayleigh; P.HorizonSunMie = CatalystFog_HorizonSunMie;
+	P.HorizonMoonRayleigh = CatalystFog_HorizonMoonRayleigh; P.HorizonMoonMie = CatalystFog_HorizonMoonMie;
+	P.HeightFogEnable = CatalystFog_HeightFogEnable; P.HeightFogAltitude = CatalystFog_HeightFogAltitude;
+	P.HeightFogDepth = CatalystFog_HeightFogDepth; P.HeightFogVisibilityRange = CatalystFog_HeightFogVisibilityRange;
+	P.HeightFogSoftness = CatalystFog_HeightFogSoftness;
+	P.FogEnable = CatalystFog_FogEnable; P.MetresPerUnit = CatalystFog_MetresPerUnit; P.GroundAltitude = CatalystFog_GroundAltitude;
+	return P;
+}
+
+#endif

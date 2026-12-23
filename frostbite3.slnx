@@ -1,0 +1,21 @@
+<Solution>
+  <Configurations>
+    <Platform Name="Any CPU" />
+  </Configurations>
+  <Project Path="../../../../../../Program Files (x86)/Steam/steamapps/common/sbox/addons/sandbox/Code/sandbox.csproj" />
+  <Project Path="../../../../../../Program Files (x86)/Steam/steamapps/common/sbox/addons/sandbox/Editor/sandbox.editor.csproj" />
+  <Folder Name="/Mounts/">
+    <Project Path="Code/frostbite3.csproj" />
+    <Project Path="Editor/frostbite3.editor.csproj" />
+  </Folder>
+  <Folder Name="/Tools/">
+    <Project Path="../../../../../../Program Files (x86)/Steam/steamapps/common/sbox/addons/tools/Code/Base Editor Library.csproj" />
+    <Project Path="../../../../../../Program Files (x86)/Steam/steamapps/common/sbox/editor/ActionGraph/Code/actiongraph.csproj" />
+    <Project Path="../../../../../../Program Files (x86)/Steam/steamapps/common/sbox/editor/AnimGraph/Code/animgraph.csproj" />
+    <Project Path="../../../../../../Program Files (x86)/Steam/steamapps/common/sbox/editor/AnimGraph/UnitTests/animgraph.unittest.csproj" />
+    <Project Path="../../../../../../Program Files (x86)/Steam/steamapps/common/sbox/editor/Hammer/Code/hammer.csproj" />
+    <Project Path="../../../../../../Program Files (x86)/Steam/steamapps/common/sbox/editor/MovieMaker/Code/moviemaker.csproj" />
+    <Project Path="../../../../../../Program Files (x86)/Steam/steamapps/common/sbox/editor/MovieMaker/UnitTests/moviemaker.unittest.csproj" />
+    <Project Path="../../../../../../Program Files (x86)/Steam/steamapps/common/sbox/editor/ShaderGraph/Code/shadergraph.csproj" />
+  </Folder>
+</Solution>
