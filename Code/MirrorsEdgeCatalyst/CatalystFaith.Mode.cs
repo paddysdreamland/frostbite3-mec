@@ -66,6 +66,8 @@ public sealed partial class CatalystFaithMode : MoveMode
 
 	/// <summary>Her velocity in metres a second, s&amp;box axes.</summary>
 	Vector3 velocity;
+	/// <summary>How fast she goes, in units: the PlayerController's own Velocity stays zero under her.</summary>
+	internal Vector3 Pace => velocity * Metre;
 	FaithArc arc; bool airborne; float lastYaw = float.NaN;
 	/// <summary>MovementSystem.CurrentMove: Locomotion 1, the jump sequences 2 (reset when they end), WallClimb 4, Wallrun 8 (reset on leave); the Fall node leaves it.</summary>
 	int currentMove;

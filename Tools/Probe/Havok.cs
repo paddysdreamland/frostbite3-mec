@@ -2273,7 +2273,7 @@ static class LiftMount
 			if ( kind == "textures" ) { var p = Path.Combine( "C:/FrostbitePort/harvest", name ); return File.Exists( p ) ? File.ReadAllLines( p ) : null; }
 			return Inner.Lines( kind, name );
 		}
-		public bool AssetExists( string rel ) => File.Exists( Path.Combine( Frostbite3.ShaderLift.Emit.AssetsRoot, rel.Replace( '/', '\\' ) ) );
+		public bool AssetExists( string rel ) => File.Exists( Path.Combine( Environment.GetEnvironmentVariable( "MEC_PROBE_ASSETS" ) ?? ".", rel.Replace( '/', '\\' ) ) );
 		public void Log( string line ) => Inner.Log( line );
 	}
 

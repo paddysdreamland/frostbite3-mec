@@ -120,8 +120,6 @@ public static class Emit
     static readonly Regex RxExternal = new(@"^\s*(float[234]?|bool)\s+external_(\w+)(\[\d+\])?\s*:\s*packoffset", RegexOptions.Compiled);
     static readonly Regex RxTexture = new(@"^\s*(Texture2D|Texture2DArray|Texture3D)<[^>]+>\s+texture_(\w+)\s*:\s*register\(t(\d+)\)", RegexOptions.Compiled);
 
-    public const string AssetsRoot = @"C:\Users\Paddy\OneDrive\Documents\s&box projects\me_glass\Assets";
-
     // ---- the frame change ---------------------------------------------------------------------
 
     /// <summary>

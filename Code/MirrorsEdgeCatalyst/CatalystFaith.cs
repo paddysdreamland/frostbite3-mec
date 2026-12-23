@@ -164,7 +164,7 @@ public class CatalystFaithController : BaseCombatWeapon
 	[Property] public List<SkinnedModelRenderer> View { get; set; } = new();
 	[Property] public List<string> ViewMeshes { get; set; } = new();
 
-	bool dressed; RealTimeSince born = 0;
+	bool dressed; RealTimeSince? dressing;
 
 
 
@@ -172,11 +172,13 @@ public class CatalystFaithController : BaseCombatWeapon
 	void Dress()
 	{
 		if ( dressed || Application.IsHeadless || Directory.Get( CatalystMount.MountIdent ) is not CatalystMount { Frostbite: not null } host ) return;
-		if ( born < 0.1f ) for ( int i = 0; i < Parts.Count && i < Meshes.Count; i++ ) if ( Parts[i].IsValid() ) CatalystAssets.Dress( Parts[i], FaithLoader.Customization, Meshes[i] );
-		if ( born < 0.1f ) for ( int i = 0; i < View.Count && i < ViewMeshes.Count; i++ ) if ( View[i].IsValid() ) CatalystAssets.Dress( View[i], FaithLoader.Customization, ViewMeshes[i] );
-		if ( born < 0.1f ) Clothe( host );
+		// from when she is first seen, not from when she was made: a slow first frame, or a while in the inventory, left her without colours and hair
+		dressing ??= 0; bool first = dressing.Value < 0.1f;
+		if ( first ) for ( int i = 0; i < Parts.Count && i < Meshes.Count; i++ ) if ( Parts[i].IsValid() ) CatalystAssets.Dress( Parts[i], FaithLoader.Customization, Meshes[i] );
+		if ( first ) for ( int i = 0; i < View.Count && i < ViewMeshes.Count; i++ ) if ( View[i].IsValid() ) CatalystAssets.Dress( View[i], FaithLoader.Customization, ViewMeshes[i] );
+		if ( first ) Clothe( host );
 		bool all = true; foreach ( var r in Parts.Concat( View ) ) if ( r.IsValid() ) all &= LiftedMaterials.Settle( host, r );
-		dressed = all || born > 3;
+		dressed = all || dressing.Value > 3;
 	}
 
 	bool clothed;
@@ -229,7 +231,7 @@ public class CatalystFaithController : BaseCombatWeapon
 	{
 		if ( !Body.IsValid() || Owner is not { } player ) return null;
 		var mode = player.GameObject.GetOrAddComponent<CatalystFaithMode>(); mode.Flags |= ComponentFlags.NotNetworked | ComponentFlags.NotSaved; mode.Weapon = this; mode.Body = Body; mode.Animated = Animated; mode.Parts = Parts; mode.View = View; mode.WearsPlayer = !OwnBody; mode.Enabled = true;
-		return mode;
+		return worn = mode;
 	}
 
 	/// <summary>
@@ -256,10 +258,13 @@ public class CatalystFaithController : BaseCombatWeapon
 		base.OnDestroy();
 	}
 
+	CatalystFaithMode worn;   // hers, on the player: once she is out of the inventory there is no owner left to ask for it (a joined player kept it, 2026-12-23)
+
 	/// <summary>Her mode off the player, her body back in the weapon, put away.</summary>
 	void Leave()
 	{
-		if ( Owner?.GameObject.GetComponent<CatalystFaithMode>() is { } mode ) mode.Destroy();
+		var mode = worn.IsValid() ? worn : Owner?.GameObject.GetComponent<CatalystFaithMode>(); worn = null;
+		if ( mode.IsValid() && (!mode.Weapon.IsValid() || mode.Weapon == this) ) mode.Destroy();   // not the one another Faith has already put on
 		if ( Body.IsValid() ) { Body.SetParent( GameObject, false ); Body.Enabled = false; }
 	}
 
