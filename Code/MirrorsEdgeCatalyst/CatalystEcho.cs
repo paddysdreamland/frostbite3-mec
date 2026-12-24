@@ -46,7 +46,7 @@ public sealed class CatalystEcho : Component
 			if ( ends >= look.Lasts ) { foreach ( var part in body.GameObject.Parent.Children ) if ( part.GetComponent<ModelRenderer>() is { } r ) r.Enabled = false; Enabled = false; return; }
 		}
 		var c = look.Colour.At( stage ); var d = look.Damage?.At( stage ) ?? System.Numerics.Vector4.One; var colour = new Vector4( c.X * by.X, c.Y * by.Y, c.Z * by.Z, c.W * by.W );
-		foreach ( var m in lights ) { m.Set( EchoLook.ColourName, colour ); m.Set( EchoLook.DamageName, new Vector4( d.X, d.Y, d.Z, d.W ) ); }
+		foreach ( var m in lights ) { LiftedMaterials.Set( m, EchoLook.ColourName, colour ); LiftedMaterials.Set( m, EchoLook.DamageName, new Vector4( d.X, d.Y, d.Z, d.W ) ); }
 	}
 
 	bool Lit( (ModelRenderer Part, int Slot) of )

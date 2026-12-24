@@ -75,8 +75,8 @@ public static class LiftedMaterials
 			}
 			string name = baseName ?? sm.MaterialName ?? lifted.Leaf;
 			if ( !names.Add( name ) ) name = $"{name}_{count++}";
-			var main = Bind( host, sm, lifted.Shader, lifted.Textures, lifted.Params, name, lifted.Translucent, lifted.AlphaTest, lifted.EngineFlags );
-			var pass = lifted.Pass is null ? null : Bind( host, sm, lifted.Pass, lifted.PassTextures, lifted.PassParams, name + "_pass", lifted.PassTranslucent, lifted.PassAlphaTest, lifted.PassEngineFlags );
+			var main = Bind( host, sm, lifted.Main, name );
+			var pass = lifted.Second is { } second ? Bind( host, sm, second, name + "_pass" ) : null;
 			cache[key] = (new( main ), pass is null ? null : new( pass ));
 			if ( made.Count > 2000 && made.Count > 3 * Alive ) made.RemoveAll( m => !m.Material.TryGetTarget( out _ ) );
 			return (main, pass);
@@ -154,7 +154,7 @@ public static class LiftedMaterials
 	static Material NamedBind( GameMount host, SectionMaterial sm, string resourceName )
 	{
 		if ( !Enabled || sm?.ShaderName is null || FrostbiteShaders.Get( sm.ShaderName ) is not { IsCompletedSuccessfully: true } task || task.Result.Shader is null ) return null;
-		var l = task.Result; return Bind( host, sm, l.Shader, l.Textures, l.Params, resourceName, l.Translucent, l.AlphaTest, l.EngineFlags );
+		return Bind( host, sm, task.Result.Main, resourceName );
 	}
 
 	/// <summary>
@@ -165,7 +165,8 @@ public static class LiftedMaterials
 	{
 		if ( material is null || sm?.ShaderName is null || FrostbiteShaders.Get( sm.ShaderName ) is not { IsCompletedSuccessfully: true } task || task.Result.Shader is not { } shader ) return false;
 		if ( standins.TryGetValue( material, out _ ) || !made.Any( m => m.Shader == shader && m.Material.TryGetTarget( out var x ) && x == material ) ) return false;
-		var l = task.Result; Fill( material, host, sm, shader, l.Textures, l.Params, material.Name, l.Translucent, l.AlphaTest, l.EngineFlags ); return true;
+		if ( (packed.TryGetValue( material, out var slots ) ? slots.Place : null) != task.Result.Place ) return false;   // another shader of the same pack
+		Fill( material, host, sm, task.Result.Main, material.Name ); return true;
 	}
 
 	/// <summary>Named checkers made this session: the sweep also looks at what renderers wear as overrides while there are any.</summary>
@@ -236,21 +237,6 @@ public static class LiftedMaterials
 		return material;
 	}
 
-	static int DressWaiting( GameMount host, Action<ModelRenderer, Pending> stillMissing )
-	{
-		List<(WeakReference<ModelRenderer> Renderer, int Index, Pending P)> all;
-		lock ( cache ) { if ( waiting.Count == 0 ) return 0; all = waiting.ToList(); waiting.Clear(); }
-		int done = 0; var left = new List<(WeakReference<ModelRenderer>, int, Pending)>();
-		foreach ( var w in all )
-		{
-			if ( !w.Renderer.TryGetTarget( out var r ) || !r.IsValid() ) continue;
-			if ( Ready( host, w.P.Sm, w.P.Name, w.P.IsPass, w.P.Sub ) is { } material ) { r.Materials.SetOverride( w.Index, material ); done++; }
-			else { left.Add( w ); stillMissing( r, w.P ); }
-		}
-		lock ( cache ) waiting.AddRange( left );
-		return done;
-	}
-
 	static string Key( SectionMaterial sm )
 	{
 		static string Join( IEnumerable<float> v ) => string.Join( ",", v );
@@ -263,17 +249,43 @@ public static class LiftedMaterials
 
 	sealed class Look
 	{
-		public int Seen = -1; public double At = double.NegativeInfinity;   // the finished count at the last sweep and when it ran (RealTime.Now; a stored RealTimeSince has 16 s steps)
+		public int Seen = -1; public double At = double.NegativeInfinity;   // the finished count at the last round's start and when that was (RealTime.Now; a stored RealTimeSince has 16 s steps)
 		public double Props = double.NegativeInfinity; public int Many = int.MaxValue;   // when what players have spawned was last looked through, and how many renderers there are in all
+		public double Frame = double.NaN;                                            // the frame this last ran in
 		public FrostbiteShaderCompileIndicator Indicator;                            // checked rather than made once: one made while the city was still loading did not survive it
+		public Round Round;                                                          // the one under way
+		public List<Job> Jobs = new();                                               // the materials to be made, nearest first
 	}
+
+	/// <summary>One look at every renderer of a scene, some of them each frame.</summary>
+	sealed class Round
+	{
+		public ModelRenderer[] All; public (WeakReference<ModelRenderer> Renderer, int Index, Pending P)[] Varied; public int At; public Vector3 Eye;
+		public bool Fresh;   // begun for a shader that has just come, not only because it was time again
+		public readonly Dictionary<Model, List<(int Index, Pending P)>> SlotsOf = new();
+		// what is still missing, by how much of the view it takes up: the order shaders compile in (FrostbiteShaders.Turn)
+		public readonly Dictionary<string, float> Missing = new( StringComparer.OrdinalIgnoreCase );
+		public readonly Dictionary<object, Job> Jobs = new();
+		public readonly HashSet<(WeakReference<ModelRenderer>, int, Pending)> Done = new();
+	}
+
+	/// <summary>One material whose shader is ready: its textures are read on another thread, then it is made and put on everything that waits for it.</summary>
+	sealed class Job
+	{
+		public object Key; public SectionMaterial Sm; public Func<GameMount, Material> Make; public float Near = float.MaxValue; public TextureReads Reads;
+		public readonly List<(ModelRenderer Renderer, int Index)> On = new();
+	}
+	/// <summary>How many materials' textures are read at a time (ours).</summary>
+	const int ReadTogether = 4;
+	/// <summary>The part of a frame this may take, and the least and most in seconds (ours): little while somebody plays, more in the long frames of a city that is still loading.</summary>
+	const double FrameShare = 0.2, LeastTime = 0.003, MostTime = 0.1;
 
 	// Alive as long as the scene. As a dictionary this kept the last city anybody left, with everything in it, in memory
 	// until another scene asked for materials (s&box said so: "still referenced 30 s after it was destroyed", 2026-12-16).
 	static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Scene, Look> looks = new();
 
 	/// <summary>
-	/// Sweep a scene after each finished shader, and every few seconds anyway (checkers placed after the last one
+	/// Goes round a scene after each finished shader, and every few seconds anyway (checkers placed after the last one
 	/// finished). Called every frame by the city's CatalystLevel and by LiftedMaterialSystem; it rations itself.
 	/// </summary>
 	public static void Tick( Scene scene )
@@ -284,75 +296,202 @@ public static class LiftedMaterials
 		if ( FrostbiteShaders.Finished < FrostbiteShaders.Requested && !look.Indicator.IsValid() )
 			look.Indicator = FrostbiteShaderCompileIndicator.Ensure( scene );
 		if ( standinByKey.Count == 0 ) return;
-		double now = RealTime.Now;
+		if ( GameMount.Mounted is not GameMount { Frostbite: not null } host ) { look.Round = null; look.Jobs.Clear(); return; }
+		double now = RealTime.Now; if ( now == look.Frame ) return; look.Frame = now;
 		// what somebody has just spawned need not wait for the round through the whole city
-		if ( now - look.Props >= 0.2 && GameMount.Mounted is GameMount { Frostbite: not null } host ) { look.Props = now; foreach ( var thing in scene.GetAllComponents<Prop>() ) foreach ( var r in thing.GetComponents<ModelRenderer>() ) Settle( host, r ); }
-		if ( now - look.At < 0.5 || (FrostbiteShaders.Finished == look.Seen && now - look.At < (look.Many < 3000 ? 0.5 : 4)) ) return;
-		look.Seen = FrostbiteShaders.Finished; look.At = now;
-		if ( GameMount.Mounted is GameMount mount && mount.Frostbite is not null ) { Sweep( scene, mount ); look.Many = scene.GetAllComponents<ModelRenderer>().Count(); }
+		if ( now - look.Props >= 0.2 ) { look.Props = now; Spawned( look, scene ); }
+		if ( look.Round is null && now - look.At >= 0.5 && (FrostbiteShaders.Finished != look.Seen || now - look.At >= (look.Many < 3000 ? 0.5 : 4)) )
+		{
+			look.Round = Begin( scene, look.Seen != FrostbiteShaders.Finished ); look.Many = look.Round.All.Length;
+			look.Seen = FrostbiteShaders.Finished; look.At = now;
+		}
+		Sweep( look, host, Math.Clamp( RealTime.Delta * FrameShare, LeastTime, MostTime ) );
 	}
+
+	/// <summary>Whether shaders are ready that are not on everything yet: for whoever wants a picture of the finished scene.</summary>
+	public static bool Dressing( Scene scene ) => Enabled && scene is not null && standinByKey.Count > 0 && looks.TryGetValue( scene, out var look )
+		&& (look.Jobs.Count > 0 || look.Round is { Fresh: true } || look.Seen != FrostbiteShaders.Finished);
+
 	/// <summary>
-	/// Every renderer in the scene whose model holds checkers: override each slot whose shader is now ready with the
-	/// real material. Cheap when nothing changed, so it can run often.
+	/// Puts the real materials where checkers wait and their shader is ready: a round through every renderer finds them, then each material is made,
+	/// nearest first, once its textures have been read (<see cref="TextureReads"/>). All of it as far as this frame's time goes: a pack brings up to 32 shaders
+	/// at once, and hundreds of materials with them.
 	/// </summary>
-	public static int Sweep( Scene scene, GameMount host )
+	static void Sweep( Look look, GameMount host, double seconds )
 	{
-		if ( !Enabled || scene is null || host is null ) return 0;
-		var slotsOf = new Dictionary<Model, List<(int Index, Pending P)>>();
-		// what is still missing, by how much of the view it takes up: the order shaders compile in (FrostbiteShaders.Turn)
-		var missing = new Dictionary<string, float>( StringComparer.OrdinalIgnoreCase ); var eye = scene.Camera?.WorldPosition ?? Vector3.Zero;
-		void Missing( ModelRenderer r, Pending p )
+		long from = System.Diagnostics.Stopwatch.GetTimestamp(); bool Over( double share ) => System.Diagnostics.Stopwatch.GetElapsedTime( from ).TotalSeconds > seconds * share;
+		int reading = 0;
+		for ( int i = 0; i < look.Jobs.Count && reading < ReadTogether; i++ )
 		{
-			var box = r.Bounds; float size = box.Size.Length;
-			missing[p.Sm.ShaderName] = missing.GetValueOrDefault( p.Sm.ShaderName ) + size / MathF.Max( size, box.ClosestPoint( eye ).Distance( eye ) + 1 );
+			var job = look.Jobs[i];
+			job.Reads ??= ReadAhead( look, host, job.Sm );
+			if ( !job.Reads.Done ) { reading++; continue; }
+			if ( Over( look.Round is null ? 1 : 0.7 ) ) break;
+			look.Jobs.RemoveAt( i-- );
+			if ( job.Reads.With( () => job.Make( host ) ) is not { } material ) continue;
+			foreach ( var (renderer, index) in job.On ) if ( renderer.IsValid() && Waits( renderer, index ) ) renderer.Materials.SetOverride( index, material );
 		}
-		int swapped = DressWaiting( host, Missing );
-		foreach ( var r in scene.GetAllComponents<ModelRenderer>() )
-		{
-			var model = r.Model;
-			if ( model is null ) continue;
-			if ( !slotsOf.TryGetValue( model, out var slots ) )
-			{
-				slots = new();
-				var mats = model.Materials;
-				lock ( cache )
-					for ( int i = 0; i < mats.Length; i++ )
-						if ( mats[i] is not null && standins.TryGetValue( mats[i], out var p ) ) slots.Add( (i, p) );
-				slotsOf[model] = slots;
-			}
-			foreach ( var (index, p) in slots )
-			{
-				if ( r.Materials.HasOverride( index ) && (!standins.TryGetValue( r.Materials.GetOverride( index ), out var worn ) || worn.Dressed) ) continue;   // done, or a variation's
-				var material = RealOf( host, p, out bool ready ); if ( !ready ) { Missing( r, p ); continue; }   // asks for it again after a remount; a failed shader stays the checker
-				if ( material is null || r.Materials.GetOverride( index ) == material ) continue;
-				r.Materials.SetOverride( index, material );
-				swapped++;
-			}
-		}
-		// named checkers a mod maker put on as overrides (Named: a mount material, a Frostbite Material): the real one in their place
-		if ( namedCheckers > 0 )
-			foreach ( var r in scene.GetAllComponents<ModelRenderer>() )
-				for ( int i = 0; i < r.Materials.Count; i++ )
-				{
-					if ( !r.Materials.HasOverride( i ) || r.Materials.GetOverride( i ) is not { } worn || !standins.TryGetValue( worn, out var wp ) || wp.ResourceName is null ) continue;
-					if ( RealOf( host, wp, out bool ok ) is { } own && ok ) { r.Materials.SetOverride( i, own ); swapped++; } else Missing( r, wp );
-				}
-		FrostbiteShaders.SetWanted( missing );
-		return swapped;
+
+		if ( look.Round is not { } round ) return;
+		int all = round.All.Length + round.Varied.Length;
+		do { for ( int k = 0; k < 32 && round.At < all; k++, round.At++ ) if ( round.At < round.All.Length ) Visit( round.All[round.At], round ); else VisitVaried( round.Varied[round.At - round.All.Length], round ); }
+		while ( round.At < all && !Over( 1 ) );
+		if ( round.At < all ) return;
+
+		// seen everything: what is being read already stays so, the rest in the order of now
+		look.Round = null;
+		foreach ( var old in look.Jobs ) if ( old.Reads is not null && round.Jobs.TryGetValue( old.Key, out var same ) ) same.Reads = old.Reads;
+		look.Jobs = round.Jobs.Values.OrderBy( j => j.Near ).ToList();
+		if ( round.Done.Count > 0 ) lock ( cache ) waiting.RemoveAll( round.Done.Contains );
+		FrostbiteShaders.SetWanted( round.Missing );
 	}
-	static Material Bind( GameMount host, SectionMaterial sm, Shader shader, List<Tex> textures, List<Param> parameters, string name, bool translucent, bool alphaTest, string[] engineFlags, bool copy = false )
-		=> Fill( Material.Create( name, shader ), host, sm, shader, textures, parameters, name, translucent, alphaTest, engineFlags, copy );
+
+	static Round Begin( Scene scene, bool fresh )
+	{
+		var round = new Round { All = scene.GetAllComponents<ModelRenderer>().ToArray(), Eye = scene.Camera?.WorldPosition ?? Vector3.Zero, Fresh = fresh };
+		lock ( cache ) round.Varied = waiting.ToArray(); return round;
+	}
+
+	/// <summary>Whether a slot still has a checker on, or nothing of its own: what somebody has put there since is not to be replaced.</summary>
+	static bool Waits( ModelRenderer r, int index ) => !r.Materials.HasOverride( index ) || r.Materials.GetOverride( index ) is not { } worn || standins.TryGetValue( worn, out _ );
+
+	static void Visit( ModelRenderer r, Round round )
+	{
+		if ( !r.IsValid() || r.Model is not { } model ) return;
+		if ( !round.SlotsOf.TryGetValue( model, out var slots ) )
+		{
+			slots = new(); var mats = model.Materials;
+			for ( int i = 0; i < mats.Length; i++ ) if ( mats[i] is not null && standins.TryGetValue( mats[i], out var p ) ) slots.Add( (i, p) );
+			round.SlotsOf[model] = slots;
+		}
+		foreach ( var (index, own) in slots )
+		{
+			// what it wears there: a variation's (VisitVaried) or somebody else's, a named checker, or the model's own
+			var p = own; if ( r.Materials.HasOverride( index ) && r.Materials.GetOverride( index ) is { } worn && (!standins.TryGetValue( worn, out p ) || p.Dressed) ) continue;
+			Wants( round, r, index, p );
+		}
+		// named checkers a mod maker put on as overrides (Named: a mount material, a Frostbite Material)
+		if ( namedCheckers > 0 )
+			for ( int i = 0; i < r.Materials.Count; i++ )
+				if ( r.Materials.HasOverride( i ) && r.Materials.GetOverride( i ) is { } worn && standins.TryGetValue( worn, out var named ) && named.ResourceName is not null && !slots.Any( s => s.Index == i ) ) Wants( round, r, i, named );
+	}
+
+	static void Wants( Round round, ModelRenderer r, int index, Pending p )
+	{
+		if ( ReadyShader( p.Sm ) is not { } lifted ) { Missing( round, r, p ); return; }   // asked for again after a remount; a failed shader stays the checker
+		if ( p.IsPass && lifted.Second is null ) return;   // a second pass the shader turned out not to have
+		if ( p.Round == LiftedMaterials.round && p.Real is not null && p.Real.TryGetTarget( out var known ) ) { r.Materials.SetOverride( index, known ); return; }
+		Add( round.Jobs, p, p.Sm, host => RealOf( host, p, out _ ), r, index, round.Eye );
+	}
+
+	static void VisitVaried( (WeakReference<ModelRenderer> Renderer, int Index, Pending P) w, Round round )
+	{
+		if ( !w.Renderer.TryGetTarget( out var r ) || !r.IsValid() || !Waits( r, w.Index ) ) { round.Done.Add( w ); return; }
+		var (sm, isPass, sub, name) = (w.P.Sm, w.P.IsPass, w.P.Sub, w.P.Name); Material known = null;
+		lock ( cache ) if ( dressed.TryGetValue( (sm, isPass, sub), out var worn ) ) worn.TryGetTarget( out known );
+		if ( known is not null ) { r.Materials.SetOverride( w.Index, known ); round.Done.Add( w ); return; }
+		if ( ReadyShader( sm ) is null ) { Missing( round, r, w.P ); return; }
+		Add( round.Jobs, (sm, isPass, sub), sm, host => Ready( host, sm, name, isPass, sub ), r, w.Index, round.Eye );
+	}
+
+	static FrostbiteShaders.Lifted ReadyShader( SectionMaterial sm ) =>
+		sm?.ShaderName is not null && FrostbiteShaders.Get( sm.ShaderName ) is { IsCompletedSuccessfully: true, Result: { Shader: not null } lifted } ? lifted : null;
+
+	static void Missing( Round round, ModelRenderer r, Pending p )
+	{
+		if ( p.Sm?.ShaderName is not { } shader ) return;
+		var box = r.Bounds; float size = box.Size.Length;
+		round.Missing[shader] = round.Missing.GetValueOrDefault( shader ) + size / MathF.Max( size, box.ClosestPoint( round.Eye ).Distance( round.Eye ) + 1 );
+	}
+
+	static Job Add( Dictionary<object, Job> jobs, object key, SectionMaterial sm, Func<GameMount, Material> make, ModelRenderer r, int index, Vector3 eye )
+	{
+		if ( !jobs.TryGetValue( key, out var job ) ) jobs[key] = job = new() { Key = key, Sm = sm, Make = make };
+		job.On.Add( (r, index) ); job.Near = MathF.Min( job.Near, r.Bounds.ClosestPoint( eye ).Distance( eye ) ); return job;
+	}
+
+	/// <summary>What players have spawned, before anything else.</summary>
+	static void Spawned( Look look, Scene scene )
+	{
+		Round few = null;
+		foreach ( var thing in scene.GetAllComponents<Prop>() ) foreach ( var r in thing.GetComponents<ModelRenderer>() ) Visit( r, few ??= new() { Eye = scene.Camera?.WorldPosition ?? Vector3.Zero } );
+		if ( few is null || few.Jobs.Count == 0 ) return;
+		foreach ( var job in few.Jobs.Values )
+		{
+			int at = look.Jobs.FindIndex( j => Equals( j.Key, job.Key ) ); if ( at == 0 ) continue;
+			if ( at > 0 ) { var known = look.Jobs[at]; look.Jobs.RemoveAt( at ); foreach ( var on in job.On ) if ( !known.On.Contains( on ) ) known.On.Add( on ); look.Jobs.Insert( 0, known ); }
+			else look.Jobs.Insert( 0, job );
+		}
+	}
+
+	/// <summary>Begins reading what a material needs and nobody has in memory.</summary>
+	static TextureReads ReadAhead( Look look, GameMount host, SectionMaterial sm )
+	{
+		var reads = new TextureReads(); if ( ReadyShader( sm ) is not { } lifted ) return reads;
+		var others = look.Jobs.Where( j => j.Reads is not null ).Select( j => j.Reads ).ToArray(); int longest = TextureAssetLoader.Longest;
+		foreach ( var drawing in new[] { lifted.Main, lifted.Second } )
+		{
+			if ( drawing is null ) continue;
+			foreach ( var (input, asset) in TexturesOf( sm, drawing ) )
+			{
+				if ( string.IsNullOrEmpty( asset ) || IsFilePath( asset ) ) continue;
+				if ( input.Array ) { if ( !TextureArrays.Has( asset ) ) reads.Want( TextureArrays.ReadKey( asset ), () => TextureArrays.Read( host, asset, longest ), others ); }
+				else if ( !host.HasTexture( asset ) ) reads.Want( TextureAssetLoader.ReadKey( asset ), () => TextureAssetLoader.Read( host, asset, longest ), others );
+			}
+		}
+		reads.Begin(); return reads;
+	}
+
+	/// <summary>The textures a material's shader is given: the material's own by the shader's names, else what the shader itself names. Volumes and the live screen are engine inputs.</summary>
+	static IEnumerable<(Tex Input, string Asset)> TexturesOf( SectionMaterial sm, FrostbiteShaders.Drawing d )
+	{
+		var given = new Dictionary<string, string>( StringComparer.OrdinalIgnoreCase );
+		foreach ( var (parameter, texture) in sm.AllTextures ) given[parameter] = texture;
+		foreach ( var t in d.Textures ) if ( !t.Volume && t.Name != "g_lmsAlbedoTexture" ) yield return (t, given.TryGetValue( t.Name, out var g ) ? g : t.Asset?.ToLowerInvariant());
+	}
+
+	static Material Bind( GameMount host, SectionMaterial sm, FrostbiteShaders.Drawing d, string name, bool copy = false ) => Fill( Material.Create( name, d.Shader ), host, sm, d, name, copy );
+
+	// ---------------------------------------------------------------- where a shader keeps its inputs
+
+	/// <summary>The rows of values of a material whose shader came in a pack (ShaderPack): there a value has no name of its own, only a place in a row.</summary>
+	sealed class Slots
+	{
+		public readonly PackPlace Place; readonly float[][] rows;
+		public Slots( PackPlace place ) { Place = place; rows = Enumerable.Range( 0, place.Rows ).Select( _ => new float[4] ).ToArray(); Reset(); }
+		/// <summary>What the shader itself says, where a material names nothing.</summary>
+		public void Reset() { foreach ( var v in Place.Values.Values ) for ( int k = 0; k < v.Count; k++ ) rows[v.Row][v.At + k] = v.Default[k]; }
+		/// <summary>Changes a value here; the row it is in, or -1 for one the shader does not have.</summary>
+		public int Put( string name, params ReadOnlySpan<float> value )
+		{
+			if ( !Place.Values.TryGetValue( name, out var v ) ) return -1;
+			for ( int k = 0; k < v.Count; k++ ) rows[v.Row][v.At + k] = k < value.Length ? value[k] : 0f;
+			return v.Row;
+		}
+		public void Give( Material material, int row ) { var r = rows[row]; material.Set( ShaderPack.Row( row ), new Vector4( r[0], r[1], r[2], r[3] ) ); }
+		public void Give( Material material ) { material.Set( ShaderPack.Program, (float)Place.Program ); for ( int k = 0; k < rows.Length; k++ ) Give( material, k ); }
+	}
+	static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Material, Slots> packed = new();
+
+	/// <summary>Sets one of the game shader's values on a lifted material by the name it has in the game, wherever the material's shader keeps it.</summary>
+	public static void Set( Material material, string name, Vector4 value )
+	{
+		if ( material is null ) return;
+		if ( !packed.TryGetValue( material, out var slots ) ) { material.Set( name, value ); return; }
+		if ( slots.Put( name, value.x, value.y, value.z, value.w ) is >= 0 and var row ) slots.Give( material, row );
+	}
 
 	/// <summary>
 	/// Sets a material up as the game material says (Bind's work, on a material that exists: a Frostbite Material edited in the editor keeps its
 	/// object and takes the new values in place, its shader unchanged).
 	/// </summary>
-	static Material Fill( Material material, GameMount host, SectionMaterial sm, Shader shader, List<Tex> textures, List<Param> parameters, string name, bool translucent, bool alphaTest, string[] engineFlags, bool copy = false )
+	static Material Fill( Material material, GameMount host, SectionMaterial sm, FrostbiteShaders.Drawing d, string name, bool copy = false )
 	{
-		if ( !copy && parameters.Any( p => !p.IsArray && p.Name == Glow ) ) glows.AddOrUpdate( material, new() { Make = who => Bind( Live( host ), sm, shader, textures, parameters, $"{name}_glow{who}", translucent, alphaTest, engineFlags, true ) } );
-		if ( !copy && parameters.Any( p => !p.IsArray && p.Name == Dimmer ) ) dimmable.AddOrUpdate( material, new() { Make = group => Bind( Live( host ), sm, shader, textures, parameters, $"{name}_group{group}", translucent, alphaTest, engineFlags, true ) } );
-		if ( !copy && host?.OwnLightParameter is { } ownLight && parameters.Any( p => p.Name == ownLight ) ) lights.AddOrUpdate( material, new() { Make = who => Bind( Live( host ), sm, shader, textures, parameters, $"{name}_light{who}", translucent, alphaTest, engineFlags, true ) } );
-		if ( !copy && parameters.Any( p => p.Name == Shining ) ) living.AddOrUpdate( material, new() { Make = _ => { var m = Bind( Live( host ), sm, shader, textures, parameters, name + "_dead", translucent, alphaTest, engineFlags, true ); m.Set( Shining, 0f ); return m; } } );
+		var (shader, _, parameters, translucent, alphaTest, engineFlags, place) = d;
+		if ( !copy && parameters.Any( p => !p.IsArray && p.Name == Glow ) ) glows.AddOrUpdate( material, new() { Make = who => Bind( Live( host ), sm, d, $"{name}_glow{who}", true ) } );
+		if ( !copy && parameters.Any( p => !p.IsArray && p.Name == Dimmer ) ) dimmable.AddOrUpdate( material, new() { Make = group => Bind( Live( host ), sm, d, $"{name}_group{group}", true ) } );
+		if ( !copy && host?.OwnLightParameter is { } ownLight && parameters.Any( p => p.Name == ownLight ) ) lights.AddOrUpdate( material, new() { Make = who => Bind( Live( host ), sm, d, $"{name}_light{who}", true ) } );
+		if ( !copy && parameters.Any( p => p.Name == Shining ) ) living.AddOrUpdate( material, new() { Make = _ => { var m = Bind( Live( host ), sm, d, name + "_dead", true ); Set( m, Shining, Vector4.Zero ); return m; } } );
 		// Borealis puts a runtime material's draws in the translucent layer, and keeps them out of the depth prepass, only for
 		// its shader's own feature (LiftContext.EngineFeatures). Without it glass counted as solid: it filled the depth buffer,
 		// and the solid things behind it failed their depth test and left holes the fog then filled (measured 2026-12-15).
@@ -363,31 +502,33 @@ public static class LiftedMaterials
 		if ( alphaTest ) material.Attributes.Set( "alphatest", 1 );
 		foreach ( var flag in engineFlags ) material.Attributes.Set( flag, 1 );
 		made.Add( (new( material ), shader, translucent, alphaTest) );
-		var given = new Dictionary<string, string>( StringComparer.OrdinalIgnoreCase );
-		foreach ( var (parameter, texture) in sm.AllTextures ) given[parameter] = texture;
+
+		Slots slots = null; if ( place is not null ) { slots = packed.GetValue( material, _ => new( place ) ); slots.Reset(); }
+		// by the shader's own names, or in the places a pack has for them
+		void Number( string name, float v ) { if ( slots is null ) material.Set( name, v ); else slots.Put( name, v ); }
+		void Four( string name, Vector4 v ) { if ( slots is null ) material.Set( name, v ); else slots.Put( name, v.x, v.y, v.z, v.w ); }
+		void Switch( string name, bool v ) { if ( slots is null ) material.Set( name, v ); else slots.Put( name, v ? 1f : 0f ); }
 
 		int arrays = 0, bound = 0; var held = new List<Texture>();
-		foreach ( var t in textures )
+		foreach ( var (t, asset) in TexturesOf( sm, d ) )
 		{
-			// volumes and the live screen are engine inputs
-			if ( t.Volume || t.Name == "g_lmsAlbedoTexture" ) continue;
-			string asset = given.TryGetValue( t.Name, out var g ) ? g : t.Asset?.ToLowerInvariant();
 			if ( t.Array )
 			{
 				arrays++; if ( IsFilePath( asset ) ) continue;   // a file cannot be a slice of the game's arrays
 				var array = string.IsNullOrEmpty( asset ) ? default : TextureArrays.Load( host, asset );
 				if ( !array.Texture.IsValid() ) continue;
-				material.Set( Overlays.RuntimeIndex( t ), (float)array.Texture.Index );
-				material.Set( Overlays.RuntimeSrgb( t ), array.Srgb ? 1f : 0f );
+				Number( Overlays.RuntimeIndex( t ), array.Texture.Index );
+				Number( Overlays.RuntimeSrgb( t ), array.Srgb ? 1f : 0f );
 				held.Add( array.Texture ); bound++;
 				continue;
 			}
 			if ( string.IsNullOrEmpty( asset ) ) continue;
 			var texture = IsFilePath( asset ) ? Texture.Load( asset, false ) : host.LoadTexture( asset );
-			if ( texture is not null && texture.IsValid ) material.Set( "g_t" + t.Name, texture );
+			if ( texture is null || !texture.IsValid ) continue;
+			if ( slots is null ) material.Set( "g_t" + t.Name, texture ); else if ( place.Textures.TryGetValue( t.Name, out var slot ) ) material.Set( slot, texture );
 		}
 
-		if ( arrays > 0 ) material.Set( "MeTextureArraysBound", bound == arrays );
+		if ( arrays > 0 ) Switch( "MeTextureArraysBound", bound == arrays );
 		TextureArrays.KeepAlive( material, held );   // an index alone would let them be collected
 
 		foreach ( var p in parameters )
@@ -399,15 +540,16 @@ public static class LiftedMaterials
 				{
 					// which slice each sub-material takes: eight numbers, two float4s in the shader
 					float S( int i ) => i < rows.Length && rows[i].Length > 0 ? rows[i][0] : 0f;
-					material.Set( $"Me{p.Name}03", new Vector4( S( 0 ), S( 1 ), S( 2 ), S( 3 ) ) );
-					material.Set( $"Me{p.Name}47", new Vector4( S( 4 ), S( 5 ), S( 6 ), S( 7 ) ) );
+					Four( $"Me{p.Name}03", new Vector4( S( 0 ), S( 1 ), S( 2 ), S( 3 ) ) );
+					Four( $"Me{p.Name}47", new Vector4( S( 4 ), S( 5 ), S( 6 ), S( 7 ) ) );
 					continue;
 				}
-				for ( int i = 0; i < Math.Min( p.Count, rows.Length ); i++ ) material.Set( p.Name + "_" + i, Vec4( rows[i] ) );
+				for ( int i = 0; i < Math.Min( p.Count, rows.Length ); i++ ) Four( p.Name + "_" + i, Vec4( rows[i] ) );
 				continue;
 			}
-			if ( p.IsBool ) { if ( sm.Bools.TryGetValue( p.Key, out var b ) ) material.Set( p.Name, b ); continue; }
+			if ( p.IsBool ) { if ( sm.Bools.TryGetValue( p.Key, out var b ) ) Switch( p.Name, b ); continue; }
 			if ( !sm.Vectors.TryGetValue( p.Key, out var v ) || v.Length == 0 ) continue;
+			if ( slots is not null ) { slots.Put( p.Name, v ); continue; }
 			switch ( p.Type )
 			{
 				case "float": material.Set( p.Name, v[0] ); break;
@@ -416,6 +558,7 @@ public static class LiftedMaterials
 				default: material.Set( p.Name, Vec4( v ) ); break;
 			}
 		}
+		slots?.Give( material );
 		return material;
 	}
 

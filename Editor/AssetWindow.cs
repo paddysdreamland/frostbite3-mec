@@ -209,7 +209,7 @@ sealed class AssetStage : SceneRenderingWidget
 			var sun = new GameObject( true, "sun" ) { WorldRotation = Rotation.From( 45, 160, 0 ) }.AddComponent<DirectionalLight>(); sun.LightColor = Color.White * 2.2f; sun.SkyColor = new Color( 0.45f, 0.48f, 0.55f ); sun.Shadows = false;
 			root = new GameObject( true, "shown" );
 			// the shaders are the city's, which count its light in their own unit
-			Scene.RenderAttributes.Set( "MeEmissiveExposureScale", 0.0262f ); Scene.RenderAttributes.Set( "CatalystUnit", 0.0262f ); Scene.RenderAttributes.Set( "CatalystUsualExposure", 1f );
+			SceneValues.Set( Scene, "MeEmissiveExposureScale", 0.0262f ); SceneValues.Set( Scene, "CatalystUnit", 0.0262f ); SceneValues.Set( Scene, "CatalystUsualExposure", 1f );
 		}
 	}
 

@@ -112,7 +112,7 @@ sealed class FrostbiteReflections : IDisposable
 	{
 		backdrop = v.Cube is null ? null : v;
 		if ( backdrop is not null ) scene.RenderAttributes.Set( "CatalystReflections_Distant", v.Cube );
-		scene.RenderAttributes.Set( "CatalystReflections_On", backdrop is null ? 0f : 1f );
+		SceneValues.Set( scene, "CatalystReflections_On", backdrop is null ? 0f : 1f );
 	}
 
 	void Stop() { current = null; face = 0; camera.Enabled = false; capture.Job = null; }
@@ -207,7 +207,7 @@ sealed class FrostbiteReflections : IDisposable
 	{
 		disposed = true;
 		foreach ( var v in volumes.ToList() ) Remove( v );
-		scene.RenderAttributes.Set( "CatalystReflections_On", 0f );
+		SceneValues.Set( scene, "CatalystReflections_On", 0f );
 		sky.Cube?.Dispose(); sky.Cube = null;
 		if ( root.IsValid() ) root.Destroy();
 		work?.Dispose(); made?.Dispose(); nothing?.Dispose(); work = made = nothing = null; current = backdrop = null;

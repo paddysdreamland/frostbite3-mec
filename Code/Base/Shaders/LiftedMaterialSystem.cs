@@ -9,13 +9,8 @@ namespace Frostbite3.Base;
 [Alias( "Catalyst.LiftedMaterialSystem", "Frostbite3.MirrorsEdgeCatalyst.LiftedMaterialSystem" )]
 public sealed class LiftedMaterialSystem : GameObjectSystem
 {
-	/// <summary>What the shaders take for a light of 1 in the game's units, where nobody says otherwise (LiftContext.GlowAsDrawn).</summary>
-	const float Unit = 0.0262f;
 	public LiftedMaterialSystem( Scene scene ) : base( scene )
 	{
-		// In a view without an exposure of its own, what glows the same whatever the exposure (an Echo, a screen) is as bright as it
-		// was drawn: the units of light taken back out. The city puts its own numbers over these.
-		scene.RenderAttributes.Set( "CatalystUnit", Unit ); scene.RenderAttributes.Set( "CatalystUsualExposure", Unit );
 		Listen( Stage.FinishUpdate, 0, Tick, "Catalyst.LiftedMaterials" );
 	}
 

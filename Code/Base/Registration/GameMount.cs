@@ -204,6 +204,10 @@ public abstract class GameMount : BaseGameMount
 	protected internal virtual FacePoses.Fitted FaceOn( string mesh, Skeleton skeleton ) => null;
 	/// <summary>A material parameter that gives each wearer its own copy of the material, to light it by itself (Catalyst: an Echo's DamageParam, the flash when it is struck); null for none.</summary>
 	protected internal virtual string OwnLightParameter => null;
+	/// <summary>Which of the game's shaders are compiled together (FrostbiteShaders): per pack its shader assets, a "+" behind one for its second pass. The same every time, or nothing s&amp;box keeps of a pack counts the next time.</summary>
+	protected internal virtual IReadOnlyList<string[]> ShaderPackTable => Array.Empty<string[]>();
+	/// <summary>Values the game's own shaders read that are the same for a whole scene and change while it runs, by the name they are set with (SceneValues). New ones at the end.</summary>
+	protected internal virtual IReadOnlyList<string> SceneShaderValues => Array.Empty<string>();
 	/// <summary>The face somebody wears whom nothing animates, when the game has one (Catalyst: Face_Idle).</summary>
 	protected internal virtual FaceTake IdleFace => null;
 
@@ -302,6 +306,9 @@ public abstract class GameMount : BaseGameMount
 			noNoise = false; return noise = Texture.CreateVolume( t.Width, t.Height, t.Depth, ImageFormat.RGBA8888 ).WithName( "catalyst_noise" ).WithData( data ).Finish();
 		}
 	}
+
+	/// <summary>Whether a texture is in memory, so that LoadTexture has nothing to read.</summary>
+	internal bool HasTexture( string textureAsset ) => textureShelf.Find( textureAsset ) is { IsValid: true };
 
 	internal Texture LoadTexture( string textureAsset )
 	{

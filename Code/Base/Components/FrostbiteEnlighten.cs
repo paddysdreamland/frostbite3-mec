@@ -235,9 +235,9 @@ public sealed class FrostbiteEnlighten
 		Upload();
 		scene.RenderAttributes.Set( "CatalystLightmap_Atlas", atlas );
 		scene.RenderAttributes.Set( "CatalystLightmap_Toward", toward );
-		scene.RenderAttributes.Set( "CatalystLightmap_Detail", Detail );
+		SceneValues.Set( scene, "CatalystLightmap_Detail", Detail );
 		scene.RenderAttributes.Set( "CatalystLightmap_Rects", table );
-		scene.RenderAttributes.Set( "CatalystLightmap_Info", new Vector4( TableWidth, 1f / AtlasWidth, 1f / AtlasHeight, enabled ? highestId + 1 : 0 ) );
+		SceneValues.Set( scene, "CatalystLightmap_Info", new Vector4( TableWidth, 1f / AtlasWidth, 1f / AtlasHeight, enabled ? highestId + 1 : 0 ) );
 		// rays a frame, at 1-2 microseconds each: lamps first, whatever they leave to the probes, the sun always a share
 		int rays = 1600;
 		if ( enabled && Lamps ) rays = TraceLamps( rays );
@@ -631,7 +631,7 @@ public sealed class FrostbiteEnlighten
 	public void Dispose()
 	{
 		disposed = true;
-		scene.RenderAttributes.Set( "CatalystLightmap_Info", Vector4.Zero );
+		SceneValues.Set( scene, "CatalystLightmap_Info", Vector4.Zero );
 		probes.Dispose();
 		atlas?.Dispose(); toward?.Dispose(); table?.Dispose(); atlas = toward = table = null;
 		// nothing of a closed city stays behind, whoever still remembers this object

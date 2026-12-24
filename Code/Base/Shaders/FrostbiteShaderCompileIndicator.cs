@@ -10,7 +10,7 @@ namespace Frostbite3.Base;
 
 /// <summary>
 /// Shown while the mount lifts and compiles Catalyst's shaders on this machine - a first visit only, since every compiled
-/// shader is cached on disk. Laid out after the user's mockup: Catalyst's activity icon, mirrored, with "Compiling
+/// shader is cached on disk; reading those back shows nothing (<see cref="Mode"/>). Laid out after the user's mockup: Catalyst's activity icon, mirrored, with "Compiling
 /// shaders... 16 / 22" beside it; a line running from the icon under the text that fills in the icon's red as shaders
 /// finish (the rest a darker red); below, the shaders compiling now and the ones just finished, which fade away.
 /// </summary>
@@ -38,17 +38,20 @@ namespace Frostbite3.Base;
 [Alias( "Catalyst.ShaderCompileIndicator", "Frostbite3.MirrorsEdgeCatalyst.CatalystShaderCompileIndicator" )]
 public sealed class FrostbiteShaderCompileIndicator : PanelComponent
 {
+	/// <summary>When it is shown: 0 never, 1 while shaders really compile, 2 also while compiled ones are read back from disk.</summary>
+	public static int Mode { get; set; } = 1;
+
 	/// <summary>Distance from the top left corner, in pixels at 1080p.</summary>
-	[Property] public Vector2 Margin { get; set; } = new( 48, 48 );
+	[Property] public Vector2 Margin { get; set; } = new( 36, 36 );
 
 	/// <summary>Length of the progress line past the icon until the title has been measured, in pixels at 1080p; after that
 	/// the line runs exactly as far as the title does.</summary>
-	[Property] public float LineLength { get; set; } = 300;
+	[Property] public float LineLength { get; set; } = 225;
 
 	/// <summary>Title size, in pixels at 1080p.</summary>
-	[Property] public float TitleSize { get; set; } = 40;
+	[Property] public float TitleSize { get; set; } = 30;
 
-	const float TitleGap = 16;
+	const float TitleGap = 12;
 	float lineLength = -1;
 
 	/// <summary>How long a finished shader stays in the list, fading over its last second.</summary>
@@ -56,6 +59,15 @@ public sealed class FrostbiteShaderCompileIndicator : PanelComponent
 
 	/// <summary>Most lines in the list.</summary>
 	[Property] public int HistoryLines { get; set; } = 16;
+
+	/// <summary>
+	/// How long one shader has to take before it counts as compiling. s&amp;box does not say whether a compile was done or read back from its
+	/// cache, only the time tells: on the machine this was measured on (2026-12-24) a pack took 18 seconds to compile and 1.3 to read.
+	/// </summary>
+	[Property] public float CompilingAfter { get; set; } = 5f;
+
+	/// <summary>How long it stays when only quick ones follow and more are waiting, so that it does not come and go between slow ones.</summary>
+	[Property] public float StaySeconds { get; set; } = 8f;
 
 	[Property] public float MinimumSeconds { get; set; } = 1.5f;
 	[Property] public float FadeSeconds { get; set; } = 0.4f;
@@ -68,7 +80,9 @@ public sealed class FrostbiteShaderCompileIndicator : PanelComponent
 	const int FontWeight = 500;
 	static readonly Color Red = Color.FromBytes( 0xB5, 0x0E, 0x0E );
 	static readonly Color RedDark = Color.FromBytes( 0x5A, 0x07, 0x07 );
-	const float Icon = 64, Arrow = 48, Line = 3;
+	const float Icon = 48, Arrow = 36, Line = 3, RowSize = 13.5f, RowHeight = 18, ListGap = 6;
+	/// <summary>A frame of the atlas is 64 px, drawn at the icon's size.</summary>
+	const float Shrink = Icon / 64;
 
 	/// <summary>The frames, each its own texture, and where the frame sits inside it (the bleed before it).</summary>
 	static (Texture Image, int OffsetX, int OffsetY, int Width, int Height)[] frames;
@@ -78,7 +92,8 @@ public sealed class FrostbiteShaderCompileIndicator : PanelComponent
 	Panel root, iconBox, window, image, arrowWindow, arrow, track, fill, list;
 	Label title;
 	readonly List<Label> rows = new();
-	float alpha, sinceBusy = 1000, phase;
+	float alpha, sinceBusy = 1000, phase, running, sinceCompiling = 1000;
+	FrostbiteShaders.Activity current;
 	int shownFrame = -1;
 
 	protected override void OnAwake()
@@ -154,7 +169,7 @@ public sealed class FrostbiteShaderCompileIndicator : PanelComponent
 		l.Style.FontSize = Length.Pixels( size );
 		l.Style.FontColor = Color.White;
 		l.Style.WhiteSpace = WhiteSpace.NoWrap;
-		l.Style.TextShadow = new ShadowList { new Shadow { OffsetX = 0, OffsetY = 1, Blur = 3, Color = Color.Black.WithAlpha( 0.75f ) } };
+		l.Style.TextShadow = new ShadowList { new Shadow { OffsetX = 0, OffsetY = 1, Blur = 2, Color = Color.Black.WithAlpha( 0.75f ) } };
 		return l;
 	}
 
@@ -189,7 +204,7 @@ public sealed class FrostbiteShaderCompileIndicator : PanelComponent
 		fill.Style.Left = 0; fill.Style.Top = 0; fill.Style.Bottom = 0;
 		fill.Style.BackgroundColor = Red;
 
-		// the icon: a 64 px window, mirrored so its rounded side faces the other way, onto the current frame's own texture
+		// the icon: a window its size, mirrored so its rounded side faces the other way, onto the current frame's own texture
 		iconBox = Box( header );
 		iconBox.Style.Left = 0; iconBox.Style.Top = 0; iconBox.Style.Bottom = 0;
 		iconBox.Style.Width = Length.Pixels( Icon );
@@ -199,15 +214,15 @@ public sealed class FrostbiteShaderCompileIndicator : PanelComponent
 		window.Style.Set( "transform", "scaleX(-1)" );
 		var f0 = frames[0];
 		image = Box( window );
-		image.Style.Left = Length.Pixels( -f0.OffsetX );
-		image.Style.Top = Length.Pixels( -f0.OffsetY );
-		image.Style.Width = Length.Pixels( f0.Width );
-		image.Style.Height = Length.Pixels( f0.Height );
+		image.Style.Left = Length.Pixels( -f0.OffsetX * Shrink );
+		image.Style.Top = Length.Pixels( -f0.OffsetY * Shrink );
+		image.Style.Width = Length.Pixels( f0.Width * Shrink );
+		image.Style.Height = Length.Pixels( f0.Height * Shrink );
 		image.Style.BackgroundRepeat = BackgroundRepeat.NoRepeat;
 		image.Style.BackgroundSizeX = Length.Percent( 100 );
 		image.Style.BackgroundSizeY = Length.Percent( 100 );
 
-		// The arrow on top, not mirrored, so it turns the way the game turns it: the same frame, its centre 48 px only,
+		// The arrow on top, not mirrored, so it turns the way the game turns it: the same frame, only its centre,
 		// centred over the mirrored tile underneath. Both are the same red, so only the tile's edges come from below.
 		float inset = (Icon - Arrow) / 2;
 		arrowWindow = Box( iconBox );
@@ -217,15 +232,15 @@ public sealed class FrostbiteShaderCompileIndicator : PanelComponent
 		arrowWindow.Style.Height = Length.Pixels( Arrow );
 		arrowWindow.Style.Overflow = OverflowMode.Hidden;
 		arrow = Box( arrowWindow );
-		arrow.Style.Left = Length.Pixels( -f0.OffsetX - inset );
-		arrow.Style.Top = Length.Pixels( -f0.OffsetY - inset );
-		arrow.Style.Width = Length.Pixels( f0.Width );
-		arrow.Style.Height = Length.Pixels( f0.Height );
+		arrow.Style.Left = Length.Pixels( -f0.OffsetX * Shrink - inset );
+		arrow.Style.Top = Length.Pixels( -f0.OffsetY * Shrink - inset );
+		arrow.Style.Width = Length.Pixels( f0.Width * Shrink );
+		arrow.Style.Height = Length.Pixels( f0.Height * Shrink );
 		arrow.Style.BackgroundRepeat = BackgroundRepeat.NoRepeat;
 		arrow.Style.BackgroundSizeX = Length.Percent( 100 );
 		arrow.Style.BackgroundSizeY = Length.Percent( 100 );
 
-		// the title, centred on the icon's 64 px height: a flex box that tall, the label inside it
+		// the title, centred on the icon's height: a flex box that tall, the label inside it
 		var titleBox = Box( header );
 		titleBox.Style.Left = Length.Pixels( Icon + TitleGap );
 		titleBox.Style.Top = 0; titleBox.Style.Bottom = 0;
@@ -236,20 +251,22 @@ public sealed class FrostbiteShaderCompileIndicator : PanelComponent
 
 		list = Box( root );
 		list.Style.Left = 0;
-		list.Style.Top = Length.Pixels( Icon + 8 );
+		list.Style.Top = Length.Pixels( Icon + ListGap );
 		return true;
 	}
 
 	protected override void OnUpdate()
 	{
 		int requested = FrostbiteShaders.Requested, finished = Math.Min( FrostbiteShaders.Finished, requested );
-		bool busy = Preview || finished < requested;
+		if ( finished >= requested ) sinceCompiling = 1000;   // all there: what a next district asks for is judged by itself
+		bool busy = Preview || (finished < requested && Mode switch { <= 0 => false, 1 => Compiling(), _ => true });
 		sinceBusy = busy ? 0 : MathF.Min( sinceBusy + Time.Delta, 1000 );
 
 		float wanted = sinceBusy < MinimumSeconds ? 1 : 0;
 		float step = FadeSeconds > 0 ? Time.Delta / FadeSeconds : 1;
 		alpha = alpha < wanted ? MathF.Min( alpha + step, wanted ) : MathF.Max( alpha - step, wanted );
 
+		if ( alpha <= 0 && !Alive( root ) ) return;   // nothing to show yet, nothing to make
 		if ( !Build() ) return;
 		root.Style.Opacity = alpha;
 		if ( alpha <= 0 ) return;
@@ -265,10 +282,10 @@ public sealed class FrostbiteShaderCompileIndicator : PanelComponent
 			image.Style.BackgroundImage = f.Image;
 			arrow.Style.BackgroundImage = f.Image;
 			// every frame has the same bleed, so these stay put; set anyway in case one did not
-			image.Style.Left = Length.Pixels( -f.OffsetX );
-			image.Style.Top = Length.Pixels( -f.OffsetY );
-			arrow.Style.Left = Length.Pixels( -f.OffsetX - (Icon - Arrow) / 2 );
-			arrow.Style.Top = Length.Pixels( -f.OffsetY - (Icon - Arrow) / 2 );
+			image.Style.Left = Length.Pixels( -f.OffsetX * Shrink );
+			image.Style.Top = Length.Pixels( -f.OffsetY * Shrink );
+			arrow.Style.Left = Length.Pixels( -f.OffsetX * Shrink - (Icon - Arrow) / 2 );
+			arrow.Style.Top = Length.Pixels( -f.OffsetY * Shrink - (Icon - Arrow) / 2 );
 		}
 
 		title.Text = requested > 0 && finished < requested ? $"COMPILING SHADERS {finished} / {requested}" : "COMPILING SHADERS";
@@ -288,6 +305,19 @@ public sealed class FrostbiteShaderCompileIndicator : PanelComponent
 		UpdateList();
 	}
 
+	/// <summary>
+	/// Whether s&amp;box is compiling rather than reading back: the one shader it is at has taken longer than reading takes, or one did just now.
+	/// A frame counts for a tenth of a second at most, so that a loading city's long frames are not taken for a compile.
+	/// </summary>
+	bool Compiling()
+	{
+		var now = FrostbiteShaders.Current;
+		if ( !ReferenceEquals( now, current ) ) { current = now; running = 0; }
+		if ( now is not null ) running += MathF.Min( Time.Delta, 0.1f );
+		sinceCompiling = now is not null && running >= CompilingAfter ? 0 : MathF.Min( sinceCompiling + Time.Delta, 1000 );
+		return sinceCompiling < StaySeconds;
+	}
+
 	void UpdateList()
 	{
 		var recent = FrostbiteShaders.RecentActivity( HistorySeconds );
@@ -299,7 +329,7 @@ public sealed class FrostbiteShaderCompileIndicator : PanelComponent
 			lines.Add( new FrostbiteShaders.Activity { Leaf = waiting[0].Leaf, State = waiting.Count > 1 ? $"Compiling ({waiting.Count - 1} queued)" : "Compiling", At = waiting[0].At } );
 		if ( Preview && lines.Count == 0 )
 			lines = new() { new() { Leaf = "SS_Object", State = "Compiling", At = RealTime.Now }, new() { Leaf = "SS_Object_Glass", State = "Done", At = RealTime.Now } };
-		while ( rows.Count < lines.Count ) rows.Add( Text( list, 18 ) );
+		while ( rows.Count < lines.Count ) rows.Add( Text( list, RowSize ) );
 		double now = RealTime.Now;
 		for ( int i = 0; i < rows.Count; i++ )
 		{
@@ -307,7 +337,7 @@ public sealed class FrostbiteShaderCompileIndicator : PanelComponent
 			if ( i >= lines.Count ) { row.Style.Opacity = 0; continue; }
 			var a = lines[i];
 			row.Text = $"{a.Leaf} – {a.State}";
-			row.Style.Top = Length.Pixels( i * 24 );
+			row.Style.Top = Length.Pixels( i * RowHeight );
 			row.Style.Left = 0;
 			float age = (float)(now - a.At);
 			row.Style.Opacity = a.State.StartsWith( "Compiling" ) ? 1 : Math.Clamp( HistorySeconds - age, 0, 1 );   // the last second fades

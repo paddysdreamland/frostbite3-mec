@@ -17,6 +17,13 @@ public static class CatalystSettings
 	/// <summary>Draw sections with Catalyst's lifted shaders where they are ready (off: always the placeholder material).</summary>
 	[ConVar( "mec_lifted_shaders", Saved = true )] public static bool LiftedShaders { get => LiftedMaterials.Enabled; set => LiftedMaterials.Enabled = value; }
 
+	/// <summary>Compile many of the game's shaders at once (off: each by itself, for comparing the two).</summary>
+	[ConVar( "mec_shader_packs", Help = "Compile many of Catalyst's shaders at once: the same pictures, sooner. Counts for shaders asked for from then on: set it before the city loads." )] public static bool ShaderPacksOn { get => FrostbiteShaders.Packs; set => FrostbiteShaders.Packs = value; }
+
+	/// <summary>When the shader compile indicator is shown.</summary>
+	[ConVar( "mec_shader_indicator", Saved = true, Help = "The shader compile indicator: 0 never, 1 while shaders really compile, 2 also while compiled ones are read back from disk" )]
+	public static int ShaderIndicator { get => FrostbiteShaderCompileIndicator.Mode; set => FrostbiteShaderCompileIndicator.Mode = value; }
+
 	[ConCmd( "mec_lift_clear" )] public static void LiftClear() => FrostbiteShaders.Clear();
 	[ConCmd( "mec_lift" )] public static void Lift( string shaderAsset ) => FrostbiteShaders.Command( shaderAsset );
 	[ConCmd( "mec_material_flags" )] public static void MaterialFlags() => LiftedMaterials.ReportFlags();

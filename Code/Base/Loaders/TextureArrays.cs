@@ -22,6 +22,20 @@ static class TextureArrays
 	/// <summary>Tie textures a material reaches by index to the material's own lifetime.</summary>
 	public static void KeepAlive( Material material, IEnumerable<Texture> textures ) => holders.AddOrUpdate( material, textures.Where( t => t.IsValid() ).Distinct().ToArray() );
 
+	/// <summary>An array's data as s&amp;box takes it. Any thread can read it.</summary>
+	internal sealed record Raw( byte[] Data, int Width, int Height, DxgiFormat Format, int Slices, int Mips );
+	internal static Raw Read( GameMount mount, string asset, int longest )
+	{
+		var (data, header, format, slices, mips) = mount.Frostbite.ReadTextureArray( asset, longest );
+		// One slice alone would get a plain 2D view, which an array lookup must not read: give it a twin.
+		if ( slices == 1 ) { data = Twice( data, format, header.Width, header.Height, mips ); slices = 2; }
+		return new( data, header.Width, header.Height, format, slices, mips );
+	}
+	/// <summary>What <see cref="TextureReads"/> calls an array.</summary>
+	internal static string ReadKey( string asset ) => "array|" + asset;
+	/// <summary>Whether Load has nothing to read: it is in memory, or could not be built.</summary>
+	internal static bool Has( string asset ) { lock ( cache ) return cache.TryGetValue( asset, out var known ) && (known.Texture is null || known.Texture.TryGetTarget( out _ )); }
+
 	public static (Texture Texture, bool Srgb) Load( GameMount mount, string asset )
 	{
 		lock ( cache )
@@ -31,11 +45,9 @@ static class TextureArrays
 			(Texture Texture, bool Srgb) result = (null, false);
 			try
 			{
-				var (data, header, format, slices, mips) = mount.Frostbite.ReadTextureArray( asset, TextureAssetLoader.Longest );
-				// One slice alone would get a plain 2D view, which an array lookup must not read: give it a twin.
-				if ( slices == 1 ) { data = Twice( data, format, header.Width, header.Height, mips ); slices = 2; }
-				var texture = Texture.CreateArray( header.Width, header.Height, slices, ToImageFormat( format ) ).WithData( data ).WithMips( mips ).WithStaticUsage().Finish();
-				if ( !texture.IsValid() ) Log.Warning( $"Catalyst: texture array {asset} ({format.Name} {header.Width}x{header.Height}x{slices}, {mips} mips) did not build" );
+				var (data, width, height, format, slices, mips) = TextureReads.Of<Raw>( ReadKey( asset ) ) ?? Read( mount, asset, TextureAssetLoader.Longest );
+				var texture = Texture.CreateArray( width, height, slices, ToImageFormat( format ) ).WithData( data ).WithMips( mips ).WithStaticUsage().Finish();
+				if ( !texture.IsValid() ) Log.Warning( $"Catalyst: texture array {asset} ({format.Name} {width}x{height}x{slices}, {mips} mips) did not build" );
 				else result = (texture, format.Srgb);
 			}
 			catch ( Exception ex ) { Log.Warning( $"Catalyst: texture array {asset}: {ex.Message}" ); }

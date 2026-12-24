@@ -872,14 +872,14 @@ public sealed class CatalystLevel : FrostbiteLevel
 				for ( int i = 0; i < materials.Length; i++ )
 				{
 					if ( LiftedMaterials.Dimmed( f.Renderer.Materials.GetOverride( i ) ?? materials[i], f.Group ) is not { } own ) continue;
-					own.Set( LiftedMaterials.Dimmer, new Vector4( Share( f.Group ) ) ); f.Renderer.Materials.SetOverride( i, own ); f.Worn.Add( own );
+					LiftedMaterials.Set( own, LiftedMaterials.Dimmer, new Vector4( Share( f.Group ) ) ); f.Renderer.Materials.SetOverride( i, own ); f.Worn.Add( own );
 				}
 			}
 		}
 		foreach ( var group in fittings.GroupBy( f => f.Group ) )
 		{
 			float k = Share( group.Key ); if ( glowing.TryGetValue( group.Key, out var was ) && MathF.Abs( k - was ) < 0.001f ) continue;
-			glowing[group.Key] = k; foreach ( var m in group.SelectMany( f => f.Worn ).Distinct() ) m.Set( LiftedMaterials.Dimmer, new Vector4( k ) );
+			glowing[group.Key] = k; foreach ( var m in group.SelectMany( f => f.Worn ).Distinct() ) LiftedMaterials.Set( m, LiftedMaterials.Dimmer, new Vector4( k ) );
 		}
 	}
 
@@ -1176,14 +1176,14 @@ public sealed class CatalystLevel : FrostbiteLevel
 		foreach ( var (name, curves) in shaderParamTracks )
 		{
 			float C( int k ) => curves[k]?.Evaluate( t ) ?? 0;
-			Scene.RenderAttributes.Set( name, new Vector4( C( 0 ), C( 1 ), C( 2 ), C( 3 ) ) );
+			SceneValues.Set( Scene, name, new Vector4( C( 0 ), C( 1 ), C( 2 ), C( 3 ) ) );
 			if ( name == "ToD_Windows" ) litWindows = Math.Clamp( C( 1 ), 0, 1 );
 		}
 		// What glows, in s&box units (see unitScale); how the surface's own colour and the exposure enter is in the shaders
 		// (LiftContext.GlowAsDrawn). The middle of the hour's exposure range is for views that have no exposure of their own.
-		Scene.RenderAttributes.Set( "MeEmissiveExposureScale", EmissiveScale * unitScale );
-		Scene.RenderAttributes.Set( "CatalystUnit", unitScale );
-		Scene.RenderAttributes.Set( "CatalystUsualExposure", usualExposure );
+		SceneValues.Set( Scene, "MeEmissiveExposureScale", EmissiveScale * unitScale );
+		SceneValues.Set( Scene, "CatalystUnit", unitScale );
+		SceneValues.Set( Scene, "CatalystUsualExposure", usualExposure );
 
 		// The fog's values for the transparent lifted shaders, which fog themselves (mec/fog_common.slang): the same
 		// ones the fog pass and the sky get, under a CatalystFog_ prefix. Fog off switches theirs off too.
@@ -1192,8 +1192,8 @@ public sealed class CatalystLevel : FrostbiteLevel
 			string key = "CatalystFog_" + name;
 			switch ( value )
 			{
-				case float f: Scene.RenderAttributes.Set( key, name == "FogEnable" && !Fog ? 0f : f ); break;
-				case Vector3 v: Scene.RenderAttributes.Set( key, v ); break;
+				case float f: SceneValues.Set( Scene, key, name == "FogEnable" && !Fog ? 0f : f ); break;
+				case Vector3 v: SceneValues.Set( Scene, key, v ); break;
 				case Texture picture: Scene.RenderAttributes.Set( key, picture ); break;
 			}
 		}
@@ -1213,8 +1213,8 @@ public sealed class CatalystLevel : FrostbiteLevel
 			if ( !reflectionVolumes.ContainsKey( "" ) ) reflectionVolumes[""] = Levels.EnvironmentReflections( mount.Frostbite, Level );
 			foreach ( var (bundle, found) in reflectionVolumes ) reflections.Add( bundle, found );
 		}
-		// a capture shows what stands now: wait for the zones around the camera, and for their shaders
-		bool settled = queue.Count == 0 && bundles.Values.All( b => b.Read ) && FrostbiteShaders.Finished >= FrostbiteShaders.Requested;
+		// a capture shows what stands now: wait for the zones around the camera, for their shaders, and until those are on everything
+		bool settled = queue.Count == 0 && bundles.Values.All( b => b.Read ) && FrostbiteShaders.Finished >= FrostbiteShaders.Requested && !LiftedMaterials.Dressing( Scene );
 		reflections.Update( camera.WorldPosition, camera.ZFar, MeshSetModelLoader.ToSbox( timeOfDay.SunDirection( seconds ) ), settled );
 	}
 

@@ -74,7 +74,7 @@ public sealed class CatalystSecurityCamera : Component
 		foreach ( var (material, part) in glows )
 		{
 			var keys = part == Data.BodyPart ? look.Body : part == Data.LampPart ? look.Lamp : null;
-			if ( SecurityCamera.Look.At( keys, t ) is { } c ) material.Set( LiftedMaterials.Glow, new Vector4( c.X, c.Y, c.Z, 1 ) );
+			if ( SecurityCamera.Look.At( keys, t ) is { } c ) LiftedMaterials.Set( material, LiftedMaterials.Glow, new Vector4( c.X, c.Y, c.Z, 1 ) );
 		}
 		if ( lamp.IsValid() && Data.Light is { } l )
 		{

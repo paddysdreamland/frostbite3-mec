@@ -24,15 +24,25 @@ public class TextureAssetLoader( string textureAsset ) : ResourceLoader<GameMoun
 	/// </summary>
 	internal static int Longest => LongestWanted > 0 ? Math.Max( LongestWanted, 64 ) : (float.TryParse( ConsoleSystem.GetValue( "r_max_anisotropy", "16" ), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float filter ) ? filter : 16) switch { < 8 => 1024, < 16 => 2048, _ => 0 };
 
-	/// <summary>The texture itself, which nobody here keeps (GameMount.LoadTexture).</summary>
-	internal static Texture Make( GameMount host, string textureAsset )
+	/// <summary>A texture's data as s&amp;box takes it, a DDS or bare pixels. Any thread can read it.</summary>
+	internal sealed record Raw( byte[] Dds, byte[] Pixels = null, int Width = 0, int Height = 0, ImageFormat Format = default, int Mips = 0 );
+	internal static Raw Read( GameMount host, string textureAsset, int longest )
 	{
-		var (dds, _, format) = host.Frostbite.ReadTextureDds( textureAsset, Longest );
-		if ( format.Dxgi is not (R8 or Rgba8Srgb) ) return TextureLoader.FromDds( dds );
+		var (dds, _, format) = host.Frostbite.ReadTextureDds( textureAsset, longest );
+		if ( format.Dxgi is not (R8 or Rgba8Srgb) ) return new( dds );
 
 		// Masks and noise maps: the engine's DDS reader does not know these two formats, its texture builder does.
 		// (ReadTextureArray gives any 2D texture as one slice, in the builder's order.)
-		var (data, header, _, _, mips) = host.Frostbite.ReadTextureArray( textureAsset, Longest );
-		return Texture.Create( header.Width, header.Height, format.Dxgi == R8 ? ImageFormat.I8 : ImageFormat.RGBA8888 ).WithData( data ).WithMips( mips ).WithStaticUsage().Finish();
+		var (data, header, _, _, mips) = host.Frostbite.ReadTextureArray( textureAsset, longest );
+		return new( null, data, header.Width, header.Height, format.Dxgi == R8 ? ImageFormat.I8 : ImageFormat.RGBA8888, mips );
+	}
+	/// <summary>What <see cref="TextureReads"/> calls a texture.</summary>
+	internal static string ReadKey( string textureAsset ) => "texture|" + textureAsset;
+
+	/// <summary>The texture itself, which nobody here keeps (GameMount.LoadTexture).</summary>
+	internal static Texture Make( GameMount host, string textureAsset )
+	{
+		var raw = TextureReads.Of<Raw>( ReadKey( textureAsset ) ) ?? Read( host, textureAsset, Longest );
+		return raw.Dds is not null ? TextureLoader.FromDds( raw.Dds ) : Texture.Create( raw.Width, raw.Height, raw.Format ).WithData( raw.Pixels ).WithMips( raw.Mips ).WithStaticUsage().Finish();
 	}
 }

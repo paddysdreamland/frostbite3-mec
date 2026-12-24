@@ -15,6 +15,9 @@ namespace Frostbite3.Base;
 /// writer, lifted by ShaderLift (Code/ShaderLift, the same code the offline tool runs), compiled with
 /// Shader.CompileAsync. Nothing of EA's ships with the mount. s&amp;box keeps a compiled result for the session only; in the
 /// editor, Editor/ShaderKeeper.cs keeps it for the next one (<see cref="Restore"/>). In a game every session still compiles its own.
+///
+/// Most are compiled by the pack, up to 32 at once (<see cref="ShaderPack"/>): a pack takes hardly longer than one shader, since nearly all of either is
+/// s&amp;box's lighting. Which shader is in which pack is fixed (<see cref="GameMount.ShaderPackTable"/>), so what s&amp;box has kept of a pack still counts next time.
 /// </summary>
 public static class FrostbiteShaders
 {
@@ -35,7 +38,18 @@ public static class FrostbiteShaders
 		public string Error;
 		/// <summary>The compile was cancelled (the game context shut down, say), not refused: worth asking again.</summary>
 		public bool Cancelled;
+		/// <summary>Where a material finds its shader's inputs when that came in a pack; null for a shader by itself.</summary>
+		public PackPlace Place, PassPlace;
+
+		internal Drawing Main => new( Shader, Textures, Params, Translucent, AlphaTest, EngineFlags, Place );
+		internal Drawing Second => Pass is null ? null : new( Pass, PassTextures, PassParams, PassTranslucent, PassAlphaTest, PassEngineFlags, PassPlace );
 	}
+
+	/// <summary>One of the times a surface is drawn: the shader for it, and all a material has to be given.</summary>
+	internal sealed record Drawing( Shader Shader, List<Tex> Textures, List<Param> Params, bool Translucent, bool AlphaTest, string[] EngineFlags, PackPlace Place );
+
+	/// <summary>Compile many shaders at once where they go together. Off, each by itself: the same pictures, slower, for comparing. It counts for shaders asked for from then on; what is on screen keeps its own.</summary>
+	public static bool Packs { get; set; } = true;
 
 	static readonly Dictionary<string, Task<Lifted>> cache = new( StringComparer.OrdinalIgnoreCase );
 
@@ -56,7 +70,7 @@ public static class FrostbiteShaders
 	const int AtOnce = 2;   // one compiling, one ready to follow: s&box compiles one at a time, and what is handed over keeps its place
 	const double Patience = 3;   // seconds a shader nothing is known to wear yet lets others go first
 	static int generation, running, ticket;
-	sealed class Waiting { public int Number; public string Asset; public bool Kept; public double Since; }
+	sealed class Waiting { public int Number; public string[] Assets; public bool Kept; public double Since; }
 	static readonly List<Waiting> line = new();
 	static Dictionary<string, float> wanted = new( StringComparer.OrdinalIgnoreCase );
 
@@ -67,10 +81,10 @@ public static class FrostbiteShaders
 	/// Wait for a turn to compile; false when the mount has started over meanwhile. First what an earlier session has kept
 	/// (those take a moment each), then the most wanted, then in order of asking.
 	/// </summary>
-	static async Task<bool> Turn( int mine, string asset, bool kept )
+	static async Task<bool> Turn( int mine, bool kept, params string[] assets )
 	{
 		Waiting me;
-		lock ( line ) line.Add( me = new Waiting { Number = ticket++, Asset = asset, Kept = kept, Since = RealTime.Now } );
+		lock ( line ) line.Add( me = new Waiting { Number = ticket++, Assets = assets, Kept = kept, Since = RealTime.Now } );
 		while ( true )
 		{
 			lock ( line )
@@ -87,7 +101,7 @@ public static class FrostbiteShaders
 		Waiting best = null; float most = 0;
 		foreach ( var w in line )
 		{
-			float much = w.Kept ? float.MaxValue : wanted.GetValueOrDefault( w.Asset );
+			float much = w.Kept ? float.MaxValue : w.Assets.Sum( a => wanted.GetValueOrDefault( a ) );
 			if ( much <= 0 && RealTime.Now - w.Since < Patience ) continue;
 			if ( best is null || much > most || (much == most && w.Number < best.Number) ) { best = w; most = much; }
 		}
@@ -136,6 +150,7 @@ public static class FrostbiteShaders
 		library = null;
 		lock ( cache ) cache.Clear();
 		lock ( sameText ) sameText.Clear();
+		lock ( packs ) packs.Clear();
 		lock ( line ) { generation++; running = 0; line.Clear(); }
 		Requested = Finished = 0;
 		lock ( gate ) { inputs = null; mount = null; harvest = null; }
@@ -181,7 +196,7 @@ public static class FrostbiteShaders
 		var shaders = mount.Frostbite.Ebx.Keys.Where( n => lib.TryGet( n, out _ ) ).ToList();
 		inputs = new CatalystLiftInputs( mount.Frostbite, lib, shaders, mount.Materials, line => Log.Info( "Catalyst: ShaderLift: " + line ) );
 		// the mount's own include files, shared with its fog pass
-		inputs.IncludeResolver = name => (FileSystem.Mounted.FileExists( "shaders/" + name ) ? FileSystem.Mounted.ReadAllText( "shaders/" + name ) : ShaderIncludes.Of( name ))?.Replace( "\r\n", "\n" ).Split( '\n' );
+		inputs.IncludeResolver = name => (FileSystem.Mounted.FileExists( "shaders/" + name ) ? FileSystem.Mounted.ReadAllText( "shaders/" + name ) : ShaderIncludes.Of( name ))?.Replace( "\r\n", "\n" ).TrimEnd( '\n' ).Split( '\n' );   // no line end at the end, as in the copies: or the editor and the packaged mount compile each other's shaders again
 		LiftContext.Inputs = inputs;
 		LiftContext.All = true;
 		LiftContext.CatalystFog = true;   // shaders that blend fog themselves, with Catalyst's fog
@@ -191,6 +206,92 @@ public static class FrostbiteShaders
 		LiftContext.GlowAsDrawn = true;   // glow through the surface's own colour where the game's lighting does that
 		LiftContext.Reset();
 		harvest = new Harvest();
+		packOf = new( StringComparer.OrdinalIgnoreCase ); table = mount.ShaderPackTable;
+		for ( int k = 0; k < table.Count; k++ ) foreach ( var unit in table[k] ) packOf[unit] = k;
+	}
+
+	/// <summary>A shader's text, and that of its second pass if it has one, with what each declares put into the result. Hold the gate.</summary>
+	static (string Main, string Pass) Lift( string shaderAsset, Lifted result )
+	{
+		string mainText = null, passText = null;
+		Prepare();
+		string leaf = inputs.LeafOf( shaderAsset );
+		if ( inputs.Focus( shaderAsset ) ) LiftContext.ResetLists();   // a leaf two shaders share now names this one
+		if ( leaf is null ) { result.Error = "not in the shader database"; return default; }
+		result.Leaf = leaf;
+		foreach ( var source in LiftContext.LoadSources( "^" + Regex.Escape( leaf ) + "$" ) )
+		{
+			var r = Lifter.Lift( source, harvest );
+			if ( r is null ) continue;
+			string text = Lean( LiftContext.Flatten( r.Text ), r.Translucent );
+			if ( source.Companion is null ) { mainText = text; result.RelPath = r.RelPath; result.Family = r.Family.ToString(); result.Flags.AddRange( r.Flags ); result.Textures = r.Textures; result.Params = r.Params; result.Translucent = r.Translucent; result.AlphaTest = r.AlphaTest; }
+			else { passText = text; result.PassKind = source.Companion; result.PassTextures = r.Textures; result.PassParams = r.Params; result.PassTranslucent = r.Translucent; result.PassAlphaTest = r.AlphaTest; }
+		}
+		if ( mainText is not null ) result.EngineFlags = FlagsIn( mainText );
+		if ( passText is not null ) result.PassEngineFlags = FlagsIn( passText );
+		return (mainText, passText);
+	}
+
+	// ---------------------------------------------------------------- packs
+
+	/// <summary>A pack that has been compiled, and the place of each shader in it. A shader that is not in there after all compiles by itself.</summary>
+	sealed class Made { public Shader Shader; public readonly Dictionary<string, PackPlace> Places = new( StringComparer.OrdinalIgnoreCase ); public bool Cancelled, NotKept; }
+
+	static readonly Dictionary<int, Task<Made>> packs = new();
+	static IReadOnlyList<string[]> table = Array.Empty<string[]>();
+	static Dictionary<string, int> packOf = new( StringComparer.OrdinalIgnoreCase );
+	/// <summary>How the table writes a shader's second pass: its asset and this.</summary>
+	const string SecondPass = "+";
+
+	/// <summary>The pack one drawing of a shader is in, made if it has not been; null for a shader that is in none.</summary>
+	static async Task<Made> PackWith( string unit, int mine, bool onlyKept )
+	{
+		if ( !Packs || !packOf.TryGetValue( unit, out int pack ) ) return null;
+		while ( true )
+		{
+			Task<Made> task;
+			lock ( packs ) if ( !packs.TryGetValue( pack, out task ) || task.IsFaulted || (task.IsCompletedSuccessfully && task.Result.Cancelled) ) packs[pack] = task = MakePack( pack, onlyKept );
+			var made = await task;
+			if ( !made.NotKept || onlyKept || mine != generation ) return made;   // else it had only been looked for among the kept ones, and now somebody wears it
+		}
+	}
+
+	static async Task<Made> MakePack( int number, bool onlyKept )
+	{
+		var made = new Made(); int mine = generation; var units = table[number]; var parts = new List<PackPart>(); var whose = new List<string>(); ShaderPack pack = null;
+		try
+		{
+			await GameTask.WorkerThread();
+			foreach ( var unit in units )
+			{
+				bool second = unit.EndsWith( SecondPass ); (string Main, string Pass) text;
+				lock ( gate ) text = Lift( second ? unit[..^SecondPass.Length] : unit, new Lifted() );
+				await GameTask.DelayRealtime( 1 ); await GameTask.WorkerThread();   // model loaders ask the lifter small things in between, some of them on the main thread: one shader is no wait, 32 are
+				if ( mine != generation ) { made.Cancelled = true; return made; }
+				if ( (second ? text.Pass : text.Main) is not { } own ) continue;
+				var part = PackPart.Read( unit[(unit.LastIndexOf( '/' ) + 1)..], own, out _ );
+				if ( part is null || (parts.Count > 0 && part.Frame != parts[0].Frame) ) continue;   // the table is a promise of the lifter's as it was: whoever no longer fits goes by itself
+				parts.Add( part ); whose.Add( unit );
+			}
+			if ( parts.Count > 1 ) { pack = ShaderPack.Make( parts ); pack.Text = SceneValues.Read( pack.Text ); }
+		}
+		catch ( Exception ex ) { Log.Warning( $"Catalyst: shader pack {number}: {ex.Message}; its shaders are compiled one by one" ); pack = null; }
+		finally { await GameTask.MainThread(); }
+		if ( pack is null ) return made;
+
+		bool kept = IsKept is { } isKept && isKept( pack.Text );
+		if ( onlyKept && !kept ) { made.Cancelled = made.NotKept = true; return made; }
+		var assets = whose.Select( u => u.EndsWith( SecondPass ) ? u[..^SecondPass.Length] : u ).Distinct( StringComparer.OrdinalIgnoreCase ).ToArray();
+		if ( !await Turn( mine, kept, assets ) ) { made.Cancelled = true; return made; }
+		var started = RealTime.Now; string most; lock ( FrostbiteShaders.line ) most = assets.MaxBy( a => wanted.GetValueOrDefault( a ) );
+		var line = Note( $"{most[(most.LastIndexOf( '/' ) + 1)..]} and {parts.Count - 1} more", "Compiling" ); var result = new Lifted();
+		try { made.Shader = await Compile( $"mec/packs/pack_{number:00}", pack.Text, result ); }
+		finally { Leave( mine ); }
+		if ( RealTime.Now - started < 0.5 && made.Shader is not null ) lock ( activity ) activity.Remove( line );
+		else Note( null, made.Shader is null ? (result.Cancelled ? "Cancelled" : "Failed") : "Done", line );
+		made.Cancelled = made.Shader is null && result.Cancelled;
+		if ( made.Shader is not null ) for ( int k = 0; k < whose.Count; k++ ) made.Places[whose[k]] = pack.Places[k];
+		return made;
 	}
 
 	static async Task<Lifted> Build( string shaderAsset, bool onlyKept = false )
@@ -200,39 +301,38 @@ public static class FrostbiteShaders
 		try
 		{
 			await GameTask.WorkerThread();
-			lock ( gate )
-			{
-				Prepare();
-				string leaf = inputs.LeafOf( shaderAsset );
-				if ( inputs.Focus( shaderAsset ) ) LiftContext.ResetLists();   // a leaf two shaders share now names this one
-				if ( leaf is null ) { result.Error = "not in the shader database"; return result; }
-				result.Leaf = leaf;
-				foreach ( var source in LiftContext.LoadSources( "^" + Regex.Escape( leaf ) + "$" ) )
-				{
-					var r = Lifter.Lift( source, harvest );
-					if ( r is null ) continue;
-					string text = LiftContext.Flatten( r.Text );
-					if ( source.Companion is null ) { mainText = text; result.RelPath = r.RelPath; result.Family = r.Family.ToString(); result.Flags.AddRange( r.Flags ); result.Textures = r.Textures; result.Params = r.Params; result.Translucent = r.Translucent; result.AlphaTest = r.AlphaTest; }
-					else { passText = text; result.PassKind = source.Companion; result.PassTextures = r.Textures; result.PassParams = r.Params; result.PassTranslucent = r.Translucent; result.PassAlphaTest = r.AlphaTest; }
-				}
-			}
+			lock ( gate ) (mainText, passText) = Lift( shaderAsset, result );
+			if ( result.Leaf is null ) return result;
 		}
 		catch ( Exception ex ) { result.Error = "lift failed: " + ex.Message; result.Cancelled = onlyKept; return result; }
 		finally { await GameTask.MainThread(); }
 
 		if ( mainText is null ) { result.Error ??= "nothing lifted"; return result; }
-		mainText = Lean( mainText, result.Translucent ); if ( passText is not null ) passText = Lean( passText, result.PassTranslucent );
-		result.EngineFlags = FlagsIn( mainText );
-		if ( passText is not null ) result.PassEngineFlags = FlagsIn( passText );
-		bool kept = IsKept is { } isKept && isKept( mainText ) && (passText is null || isKept( passText ));
+		double started = RealTime.Now;
+		if ( await PackWith( shaderAsset, mine, onlyKept ) is { } pack )
+		{
+			if ( pack.Cancelled ) { result.Cancelled = true; result.Error = pack.NotKept ? "not asked for yet" : "the mount started over"; return result; }
+			if ( pack.Places.TryGetValue( shaderAsset, out var place ) ) (result.Shader, result.Place, mainText) = (pack.Shader, place, null);
+		}
+		if ( passText is not null && await PackWith( shaderAsset + SecondPass, mine, onlyKept ) is { } other )
+		{
+			if ( other.Cancelled ) { result.Cancelled = true; result.Error = other.NotKept ? "not asked for yet" : "the mount started over"; return result; }
+			if ( other.Places.TryGetValue( shaderAsset + SecondPass, out var place ) ) (result.Pass, result.PassPlace, passText) = (other.Shader, place, null);
+		}
+		if ( mainText is null && passText is null ) { Report( RealTime.Now - started ); return result; }
+
+		// what no pack has, by itself
+		if ( mainText is not null ) mainText = SceneValues.Read( mainText );
+		if ( passText is not null ) passText = SceneValues.Read( passText );
+		bool kept = IsKept is { } isKept && (mainText is null || isKept( mainText )) && (passText is null || isKept( passText ));
 		if ( onlyKept && !kept ) { result.Cancelled = true; result.Error = "not asked for yet"; return result; }
-		if ( !await Turn( mine, shaderAsset, kept ) ) { result.Cancelled = true; result.Error = "the mount started over"; return result; }
+		if ( !await Turn( mine, kept, shaderAsset ) ) { result.Cancelled = true; result.Error = "the mount started over"; return result; }
 		string name = "mec/" + result.RelPath.ToLowerInvariant().Replace( ".shader", "" );
-		var started = RealTime.Now;
+		started = RealTime.Now;
 		var line = Note( result.Leaf, "Compiling" );
 		try
 		{
-			result.Shader = await Compile( name, mainText, result );
+			if ( mainText is not null ) result.Shader = await Compile( name, mainText, result );
 			if ( passText is not null ) result.Pass = await Compile( name + "_pass", passText, result );
 		}
 		finally { Leave( mine ); }
@@ -292,6 +392,9 @@ public static class FrostbiteShaders
 		}
 	}
 
+	/// <summary>What s&amp;box is compiling, or reading back from its cache: it does one at a time, in the order asked. Null when nothing is.</summary>
+	public static Activity Current { get { lock ( activity ) return activity.Where( a => a.State == "Compiling" ).MinBy( a => a.At ); } }
+
 	static Activity Note( string leaf, string state, Activity line = null )
 	{
 		lock ( activity )
@@ -321,7 +424,7 @@ public static class FrostbiteShaders
 	internal static async Task<Shader> Own( string name, string text )
 	{
 		int mine = generation;
-		if ( !await Turn( mine, name, IsKept is { } kept && kept( text ) ) ) return null;
+		if ( !await Turn( mine, IsKept is { } kept && kept( text ), name ) ) return null;
 		try { return await Compile( name, text, new Lifted() ); }
 		finally { Leave( mine ); }
 	}
