@@ -548,6 +548,7 @@ public static class LiftedMaterials
 				continue;
 			}
 			if ( p.IsBool ) { if ( sm.Bools.TryGetValue( p.Key, out var b ) ) Switch( p.Name, b ); continue; }
+			if ( host?.CodeValues is { } byCode && byCode.TryGetValue( p.Name, out var given ) ) { Four( p.Name, given ); continue; }
 			if ( !sm.Vectors.TryGetValue( p.Key, out var v ) || v.Length == 0 ) continue;
 			if ( slots is not null ) { slots.Put( p.Name, v ); continue; }
 			switch ( p.Type )

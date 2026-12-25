@@ -35,7 +35,7 @@ public sealed partial class CatalystFaithMode : MoveMode
 	/// the keyboard keys its matchers name is not traced). Each is read from Sandbox's action on the same default key, so a rebind there
 	/// carries over: Turn = SpawnMenu (Q), Light = ToolMenu (mouse 3), Heavy = attack1, Shift = attack2, Disrupt = Flashlight (F).
 	/// </remarks>
-	public struct Controls { public Vector3 Move; public bool Jump, Duck, Walk, Turn, Light, Heavy, Shift, Disrupt; public Angles? Look; }
+	public struct Controls { public Vector3 Move; public bool Jump, Duck, Walk, Turn, Light, Heavy, Shift, Disrupt, Use; public Angles? Look; }
 	/// <summary>A test's script (seconds since it began -> controls), or null for the player's own keys.</summary>
 	public static Func<float, Controls> Script;
 	public static float ScriptStart;
@@ -46,14 +46,14 @@ public sealed partial class CatalystFaithMode : MoveMode
 	bool DuckPressed => Script is null ? Input.Pressed( "duck" ) : held.Duck && !heldBefore.Duck;
 	Controls Now() => Script is { } s ? s( Time.Now - ScriptStart ) : new Controls { Move = Input.AnalogMove, Jump = Input.Down( "jump" ), Duck = Input.Down( "duck" ), Walk = Input.Down( "run" ),
 		// read in the fixed step's own input copy, which CatalystFaithKeys' clear of Q (start of the frame update) does not touch
-		Turn = Input.Down( "spawnmenu" ), Light = Input.Down( "toolmenu" ), Heavy = Input.Down( "attack1" ), Shift = Input.Down( "attack2" ), Disrupt = Input.Down( "flashlight" ) };
+		Turn = Input.Down( "spawnmenu" ), Light = Input.Down( "toolmenu" ), Heavy = Input.Down( "attack1" ), Shift = Input.Down( "attack2" ), Disrupt = Input.Down( "flashlight" ), Use = Input.Down( "use" ) };
 
 	/// <summary>The controller she is worn through: her pose goes to the other players over it (CatalystFaithController.PoseSent).</summary>
 	public CatalystFaithController Weapon { get; set; }
 	public GameObject Body { get; set; }
 	public SkinnedModelRenderer Animated { get; set; }
 	public List<SkinnedModelRenderer> Parts { get; set; } = new();
-	/// <summary>Her first-person set (overlay, her own eyes only), posed like the rest.</summary>
+	/// <summary>Her first-person set (her own eyes only), posed like the rest.</summary>
 	public List<SkinnedModelRenderer> View { get; set; } = new();
 	/// <summary>The player's own s&amp;box body wears her moves (CatalystCitizenFaithController): her body is posed but not drawn, and the
 	/// citizen's skeleton takes her pose (FaithRetarget).</summary>
@@ -61,7 +61,7 @@ public sealed partial class CatalystFaithMode : MoveMode
 	SkinnedModelRenderer worn; bool wornGraph; FaithRetarget retarget;
 	// the player's body for her own eyes in first person: a copy of it and its clothes, posed as it is, the head (and what hangs on it) shrunk
 	// away - as her own first-person set has no head. s&box's controller keeps the body itself to its shadow there (HideBodyInFirstPerson).
-	// Seen by this player only (NetworkMode.Never), depth-tested (not an overlay: her own set's overlay is an open question)
+	// Seen by this player only (NetworkMode.Never), depth-tested as her own set is
 	GameObject wornViewRoot; SkinnedModelRenderer wornView; int wornViewParts = -1; bool[] headBone; Transform[] wornPose, wornViewPose;
 
 	/// <summary>Her velocity in metres a second, s&amp;box axes.</summary>
@@ -79,7 +79,7 @@ public sealed partial class CatalystFaithMode : MoveMode
 	/// <summary>Time not yet run by the drivers, and the turn not yet handed to a tick (radians).</summary>
 	float ticksDue, turnDue;
 	// ---- the pose ----
-	enum Shows { Stand, Loco, Clip, Sequence, Air, Slide, Crouch, Wall, Vault, Hang, Dash, Rail }
+	enum Shows { Stand, Loco, Clip, Sequence, Air, Slide, Crouch, Wall, Vault, Hang, Dash, Rail, Slip, Corner, Bar, Zip }
 	Shows shows = Shows.Stand; int node = -1; float sigX, sigY, cycle; string clip, then; float clipTime; bool clipLoops;
 	FaithPoseSum pose, target, from; float fade = 1, fadeLength;
 	Transform[] model; int[] boneOf; int camera = -1; Model boned;
@@ -110,7 +110,7 @@ public sealed partial class CatalystFaithMode : MoveMode
 	/// Faith's paired attacks (COMBAT_MAP 2a-2c): the target the attack search found this step (Disarm.HasAttackTarget), the pair being played,
 	/// its enemy, and where the pair's space lies in the world (the anchor: a turn and a place) before and after the alignment.
 	/// </summary>
-	CatalystEnemy meleeTarget, pairEnemy; AntPair pair; float anchorYaw; Vector3 anchorAt; string pairNote = "-"; int lastWallSide = 4;
+	CatalystEnemy meleeTarget, pairEnemy; AntPair pair; float pairJoined, anchorYaw; Vector3 anchorAt; string pairNote = "-"; int lastWallSide = 4;
 	/// <summary>An attack pressed during a pair (1 light, 2 heavy): the buffered branch-outs (ComboOut, MeleeHitOut) take it when they open.</summary>
 	int pairQueued;
 	bool LightPressed => held.Light && !heldBefore.Light;
@@ -125,7 +125,10 @@ public sealed partial class CatalystFaithMode : MoveMode
 	/// (at 1 the fast turn's pose crept between steps and jumped at each: a flicker; user 2026-12-21).</summary>
 	float Shown( float tick, float rate ) => tick + Math.Clamp( Time.Now - movedAt, 0, moveStep ) * 60 * rate;
 	/// <summary>In the air: the jump's sequence (MovementSystem.JumpDatabase), or the Fall node's FallBlendSpace when she stepped off; their time in ticks.</summary>
-	FaithSequence airSeq; bool falls; float airTick, fallX;
+	FaithSequence airSeq; float airTick, fallX;
+	/// <summary>In the Fall node. It plays FallBlendSpace, or <see cref="fallSeq"/>, the row MovementSystem.FallDatabase has for the move she came from (off a zip line).</summary>
+	bool falls { get => fallsNow; set { fallsNow = value; fallSeq = null; } }
+	bool fallsNow; FaithSequence fallSeq;
 	/// <summary>
 	/// Movement.LandPrepareFloat (post-query kernel): towards 1 at 2 a second while in the air, falling, Ctrl held and the drop not deadly,
 	/// else towards 0; it weighs the Fall node's RollPrepareSeq (RollPrepareLand: the body and camera already tipping into the roll), played
@@ -159,9 +162,9 @@ public sealed partial class CatalystFaithMode : MoveMode
 		// the controller can still ask a mode that has just been taken off her (a respawn) for its eye: its object is gone, and with it
 		// WorldPosition (a NullReferenceException in every session since 2026-12-21); the last step's place stands in for that frame
 		if ( !GameObject.IsValid() ) return fixedCur;
-		if ( !SmoothMotion || fixedPrevTime < 0 || fixedCurTime <= fixedPrevTime || (WorldPosition - fixedCur).Length > 0.5f || (fixedCur - fixedPrev).Length > 2 * Metre ) return WorldPosition;
+		if ( !SmoothMotion || fixedPrevTime < 0 || fixedCurTime <= fixedPrevTime || (WorldPosition - fixedCur).Length > 0.5f || (fixedCur - fixedPrev).Length > 2 * Metre ) { var last = WorldPosition; LayerShown( 1, ref last ); return last; }
 		float a = Math.Clamp( (Time.Now - fixedCurTime) / (fixedCurTime - fixedPrevTime), 0, 1 );
-		return Vector3.Lerp( fixedPrev, fixedCur, a );
+		var place = Vector3.Lerp( fixedPrev, fixedCur, a ); LayerShown( a, ref place ); return place;
 	}
 	// ---- slide and crouch (CrouchConduit, Slide Start, Slide, SlideToCrouch, Crouch, CrouchWalk) ----
 	enum Ducks { None, Slide, Crouch }
@@ -204,8 +207,15 @@ public sealed partial class CatalystFaithMode : MoveMode
 			if ( !FaithClips.Read ) _ = GameTask.RunInThreadAsync( () => FaithClips.Of( host ) );
 			FaithPoses.Load( host ); // her blend spaces and their clips, once, off the main thread
 		}
+		Begin();
+	}
+
+	/// <summary>She stands where she is, in the middle of nothing.</summary>
+	void Begin()
+	{
 		ticksDue = 0; turnDue = 0; shows = Shows.Stand; node = -1; fade = 1; lookPitch = float.NaN; low = false; ducks = Ducks.None; lastPlace = null; SwanReset(); coiled = false; coilArc = null;
-		springboarding = false; dashing = Dashes.None; dashSeq = null; quickTurn = false; laActive = false; wallMove = WallMoves.None; wallLow = false; hangQt = false; hangQtEnter = 0; rail = Rails.None; railLine = null; railSeq = null; railBlend = null; railSpace = null; railDriver = null; railSet = null; railFollow = null; sbRecords.Clear(); sbVault = null; moveRing.Clear(); speedRing.Clear(); sbMoveWas = -1;
+		springboarding = false; dashing = Dashes.None; dashSeq = null; quickTurn = false; laActive = false; wallMove = WallMoves.None; wallLow = false; hangQt = false; hangQtEnter = 0; slip = Slips.None; slipSeq = null; slipSince = Time.Now; slipFrom = WorldPosition; slipIn = false; bodyUp = bodyUpFrom = upPrev = upCur = Vector3.Up; LayerReset(); rail = Rails.None; railLine = null; railSeq = null; railBlend = null; railSpace = null; railDriver = null; railSet = null; railFollow = null; around = null; zip = Zips.None; zipLine = null; bar = null; barLine = null; barLeft = null; barLeftTicks = 0; sbRecords.Clear(); sbVault = null; moveRing.Clear(); speedRing.Clear(); sbMoveWas = -1;
+		hang = Hangs.None; hangSeq = null; vault = null; vaultHeave = false; wall = null; wallSeq = null; airSeq = null; falls = false; landPrepare = 0; seq = null; seqSteers = false; slideToCrouchTick = -1; currentMove = 0;
 		velocity = Controller.Velocity / Metre; velocity.z = 0; airborne = false; arc = null; meant = null; // the floor rule decides on the first step
 	}
 
@@ -271,7 +281,7 @@ public sealed partial class CatalystFaithMode : MoveMode
 
 	/// <summary>
 	/// MovementSystem.HasFloor (post-query kernel): a floor within 0.32 m under her. s&amp;box's controller does not ground a mode of its own
-	/// (only MoveModeWalk does), so the floor is found here: a ray from just above her feet, a surface s&amp;box would stand on.
+	/// (only MoveModeWalk does), so the floor is found here, by the game's own rule: no steeper than 45 degrees, unless she is stuck in a wedge.
 	/// Returns how far down it is (s&amp;box units), or null.
 	/// </summary>
 	float? Floor()
@@ -279,16 +289,35 @@ public sealed partial class CatalystFaithMode : MoveMode
 		// her capsule swept down (the game's collision is her capsule: on a step's edge the edge holds her up, where a ray from her middle
 		// would find the lower floor and pull her off it - test course, 2026-12-19)
 		var from = WorldPosition + Vector3.Up * 0.1f * Metre;
-		var tr = Sweep( from, from + Vector3.Down * (0.1f + 0.32f) * Metre, true ).Run();
-		// standable: a surface s&box's walking would stand on (MoveModeWalk.GroundAngle), or an edge under her round bottom (the contact below her
-		// middle, its normal tipped by the round); the game's floor kinds (FindFloor, Floor.Type) are not traced yet
-		float most = Controller.GetComponent<MoveModeWalk>()?.GroundAngle ?? 45;
+		var tr = Sweep( from, from + Vector3.Down * (0.1f + 0.32f) * Metre, true ).Run(); floorThing = null;
+		LayerFloor( from, Vector3.Down * (0.1f + 0.32f) * Metre, ref tr );
 		if ( !tr.Hit || tr.StartedSolid ) return null;
-		bool edge = tr.Normal.z > 0.2f && (tr.HitPosition - tr.EndPosition).WithZ( 0 ).Length < Controller.BodyRadius;
-		if ( Vector3.GetAngle( Vector3.Up, tr.Normal ) > most && !edge ) return null;
-		floorNormal = tr.Normal;
-		return tr.Distance - 0.1f * Metre - Skin; // below it (a landing ends with her capsule on it) gives a little way up
+		float below = tr.Distance - 0.1f * Metre - Skin; // below it (a landing ends with her capsule on it) gives a little way up
+		// which way it faces (Find Floor Processor(1) {66110800}, 0x142f47f30 / 0x142f47900, traced 2026-12-24): what her round bottom touches,
+		// whose normal an edge tips, and a thin ray down her middle from 0.48 m up. The ray's is taken where it is walkable and at most 8 cm
+		// deeper, or more upright and within 0.7 m: on stairs the tread's, not the edge's. (Several touched at once are averaged there: left out.)
+		var on = tr; float contact = WorldPosition.z - below;
+		var middle = Scene.Trace.Ray( WorldPosition + Vector3.Up * 0.48f * Metre, WorldPosition.WithZ( contact - 0.7f * Metre ) ).IgnoreGameObjectHierarchy( GameObject.Root ).WithoutTags( "trigger", "water", "npc" ).Run();
+		if ( middle.Hit && !middle.StartedSolid )
+		{
+			float over = (middle.HitPosition.z - contact) / Metre - 0.02f;
+			if ( over > -0.08f && middle.Normal.z > WalkableUp || middle.Normal.z > tr.Normal.z && MathF.Abs( over ) < 0.7f ) on = middle;
+		}
+		// steeper than 45 degrees (MinWalkableFloorY) is no floor, unless she is stuck in a wedge: her capsule, let down 0.6 m, gets no further than 0.1 m
+		if ( on.Normal.z < WalkableUp )
+		{
+			var (note, hit) = (stepNote, lastHit); var at = WorldPosition + Vector3.Down * below; float sinks = Slide( at, Vector3.Down * 0.6f * Metre, false ).Distance( at ); (stepNote, lastHit) = (note, hit);
+			if ( sinks > 0.1f * Metre ) return null;
+		}
+		floorNormal = on.Normal; floorThing = tr.GameObject; floorShape = tr.Collider; floorSlips = (TraversalFlags.Of( on ) & TraversalFlags.Stand) != 0;
+		return below;
 	}
+
+	/// <summary>What <see cref="Floor"/> found last.</summary>
+	GameObject floorThing; Collider floorShape;
+
+	/// <summary>MinWalkableFloorY: how upright a floor's normal is at least.</summary>
+	const float WalkableUp = 0.707f;
 
 	public override void AddVelocity() { if ( Controller.Body.IsValid() ) Controller.Body.Velocity = Controller.WishVelocity; }
 
@@ -302,10 +331,11 @@ public sealed partial class CatalystFaithMode : MoveMode
 		if ( !IsValid || GameObject is null || Scene is null ) return Vector3.Zero; // the scene going away
 		try
 		{
-			connectAge++; var wish = Move(); Record( wish );
+			float dt = MathF.Max( Time.Delta, 1e-4f ); slipsOff = false; LayerBeforeStep(); Pushed();
+			connectAge++; var wish = Move(); LayerWish( dt, ref wish ); Record( wish );
 			// her CollisionDriver: her capsule moved kinematically with sweeps (s&box's body only follows), so no physics response pushes her
 			// off a step's edge or slows her on it (test course, 2026-12-19)
-			Kinematic( wish * MathF.Max( Time.Delta, 1e-4f ) );
+			Kinematic( wish * dt ); LayerAfterMove(); upPrev = upCur; upCur = floorNormal;
 			fixedPrev = fixedCur; fixedPrevTime = fixedCurTime; fixedCur = WorldPosition; fixedCurTime = Time.Now;
 			return Vector3.Zero;
 		}
@@ -320,7 +350,9 @@ public sealed partial class CatalystFaithMode : MoveMode
 		heldBefore = held; held = Now(); if ( Script is not null && held.Look is { } scripted ) Controller.EyeAngles = scripted;
 		// the walking driver keeps as its velocity what its collision let it move, (new - old) / dt (0x142f10f40): against a wall she stops
 		if ( lastPlace is { } before && !airborne && wasWalking ) { var moved = (WorldPosition - before) / dt / Metre; velocity = velocity.WithX( moved.x ).WithY( moved.y ); }
+		if ( lastPlace is { } was3 ) slipVelocity = (WorldPosition - was3) / dt / Metre;
 		lastPlace = WorldPosition; wasWalking = false;
+		Vector3? instead = null; LayerBeforeMove( dt, ref instead ); if ( instead is { } other ) return other;
 		float yaw = Controller.EyeAngles.yaw; turnDue += float.IsNaN( lastYaw ) ? 0 : MathF.Abs( Wrap( yaw - lastYaw ) ) * MathF.PI / 180; lastYaw = yaw;
 		var look = Rotation.FromYaw( yaw ); var ahead = look.Forward; var right = look.Right;
 		// the stick: s&box's move input, x ahead and y to the left
@@ -330,12 +362,17 @@ public sealed partial class CatalystFaithMode : MoveMode
 		var here = WorldPosition;
 		// Hang.QuickTurn.CanEnter.Timer (kernel a0350800, every update): 0.9 s from a Q press, counting down
 		hangQtEnter = TurnPressed ? 0.9f : hangQtEnter - dt;
-		AimSpring( dt );
+		AimSpring( dt ); if ( bar is null && zip == Zips.None ) barLeftTicks = MathF.Max( 0, barLeftTicks - dt * 60 );   // SplineSystem.CooldownTicks: while on no line
 		
+		if ( BeginDoor( here ) ) return velocity * Metre;   // a door (CatalystFaith.Doors.cs)
 		if ( airborne )
 		{
+			slip = Slips.None; SlipKernel( here, null );
 			if ( hang != Hangs.None ) return HangStep( here, dt ); // hanging from a ledge (CatalystFaith.Hang.cs)
 			if ( rail != Rails.None ) return RailStep( here, dt ); // on a ladder or pipe (CatalystFaith.Rails.cs)
+			if ( bar is not null ) return BarStep( here, dt ); // on a bar or a beam (CatalystFaith.Bars.cs)
+			if ( zip != Zips.None ) return ZipStep( here, dt ); // on a zip line (CatalystFaith.Zipline.cs)
+			if ( around is not null ) return CornerStep( here, dt ); // round a corner by its pole (CatalystFaith.CornerSwing.cs)
 			if ( vault is not null ) return VaultStep( here, dt ); // vaulting: the Vault node's VaultDriver (CatalystFaith.Vault.cs)
 			if ( wallMove != WallMoves.None ) return WallMoveStep( here, dt ); // the wall-climb's 180 turn or a shift (CatalystFaith.Walls.cs)
 			if ( wall is not null ) return WallStep( here, dt ); // on a wall: the Wallrun / WallrunLow / WallClimb node and its driver (CatalystFaith.Walls.cs)
@@ -346,7 +383,7 @@ public sealed partial class CatalystFaithMode : MoveMode
 			// comes from the enemy's tables by her situation (above: jump 3, running jump 6, from high 9); the pair's path brings her down
 			if ( arc is not null && (LightPressed || HeavyPressed) )
 			{
-				var av = S( arc.Dir ) * arc.Speed + Vector3.Up * (arc.Up + arc.Gravity * arc.Time); velocity = av;
+				var av = S( arc.Dir ) * arc.Speed + S( arc.Carry ) + Vector3.Up * (arc.Up + arc.Gravity * arc.Time); velocity = av;
 				if ( MeleeTarget( here, true, MathF.Max( -av.z, 0 ) ) is { } airTarget )
 				{
 					meleeTarget = airTarget; int wasMove = currentMove;
@@ -363,12 +400,12 @@ public sealed partial class CatalystFaithMode : MoveMode
 				// LandConduit's entry: MovementSystem.HasFloor & !Character.InAir (post-query kernel). InAir = no floor, or more than 0.1 m above
 				// it (0.3 when Floor.IsStuckInWedge - not traced, taken as false), or moving away from it (dot(Floor.Normal, velocity) > 0.001).
 				// The walking driver then goes on with the arc's horizontal velocity.
-				var arcVel = S( arc.Dir ) * arc.Speed + Vector3.Up * (arc.Up + arc.Gravity * arc.Time);
+				var arcVel = S( arc.Dir ) * arc.Speed + S( arc.Carry ) + Vector3.Up * (arc.Up + arc.Gravity * arc.Time);
 				if ( Floor() is { } below && below <= 0.1f * Metre && Vector3.Dot( floorNormal, arcVel ) <= 0.001f )
 				{
 					float fallSpeed = -S( arc.At( arc.Time ) - arc.At( MathF.Max( 0, arc.Time - Tick ) ) ).z / Tick;
 					landStrength = Math.Clamp( (fallSpeed - 3) / 12, 0, 1 ); landT = 0;
-					var flat = S( arc.Dir ) * arc.Speed; airborne = false; arc = null; meant = null; velocity = flat with { z = 0 }; ticksDue = 0; turnDue = 0;
+					var flat = arcVel.WithZ( 0 ); LayerLands( ref flat ); airborne = false; arc = null; meant = null; velocity = flat with { z = 0 }; ticksDue = 0; turnDue = 0;
 					bool crouchJumpLands = airSeq is not null && ReferenceEquals( airSeq, crouchJumpOn ) && !falls; float crouchJumpTick = airTick;
 					airSeq = null; falls = false; deathFall = 0; landPrepare = 0; prepareTick = 0; preparePhase = 0; prepareTicksToLand = 0;
 					// the CrouchJump node has no landing of its own: its sequence plays on, on her floor, to its EndBranch (then the Crouch node)
@@ -386,14 +423,16 @@ public sealed partial class CatalystFaithMode : MoveMode
 					var push = lastHit is { } hit ? hit : (here - m).Normal; // what her sweep slid along (0x142f0bae0 projects off the hit normal)
 					var was = S( arc.At( arc.Time ) - arc.At( MathF.Max( 0, arc.Time - dt ) ) ) / dt;
 					var slid = was - push * Vector3.Dot( was, push );
+					// (the part of it that belongs to the thing she left slides along as well, and stays apart: FaithArc.Carry)
+					var with = S( arc.Carry ); with -= push * Vector3.Dot( with, push ); slid -= with.WithZ( 0 );
 					var again = FaithArc.Begin( arc.Setting, F( here / Metre ), F( slid ), F( ahead ), FaithDrivers.Gravity );
-					again.Up = slid.z; again.Speed = new Vector2( slid.x, slid.y ).Length; again.TakeOffDir = arc.TakeOffDir; arc = again;
+					again.Up = slid.z; again.Speed = new Vector2( slid.x, slid.y ).Length; again.TakeOffDir = arc.TakeOffDir; again.Carry = F( with.WithZ( 0 ) ); arc = again;
 				}
 				// the obstacle analysis while she jumps or falls, and the ways onto a wall it opens
 				var airV = S( arc.At( arc.Time ) - arc.At( MathF.Max( 0, arc.Time - dt ) ) ) / dt;
 				// the Jump node's first way out: into Coil IF Input.CrouchHold in its JumpBranch window (the JumpFromSplineOrHang node's at any time)
 				bool inCrouchJump = airSeq is not null && ReferenceEquals( airSeq, crouchJumpOn ) && !falls;
-				if ( !inCrouchJump && airSeq is not null && !falls && (airSeq.Name.EndsWith( "JumpOffSeq" ) || airSeq.Open( "JumpBranch", airTick )) && CoilWanted( airV.z ) && BeginCoil( here, airV, dt ) is { } coilIn ) return coilIn;
+				if ( !inCrouchJump && airSeq is not null && !falls && (JumpsOff( airSeq ) || airSeq.Open( "JumpBranch", airTick )) && CoilWanted( airV.z ) && BeginCoil( here, airV, dt ) is { } coilIn ) return coilIn;
 				// the FallToDeath node (ENTRY MovementSystem.DeathLandingHeight: more than 10 m under where she left the ground; read 2026-12-21):
 				// the Fall node's first way out and the Jump node's (and JumpFromSplineOrHang's) after Coil, after their first update, blend 16
 				// ticks. It plays FallToDeathBlendspace over Character.MovingAngle (FallToDeathLeft / Fwd / RightSeq at -1.5 / 0 / 1.5, 150 ticks,
@@ -404,8 +443,9 @@ public sealed partial class CatalystFaithMode : MoveMode
 					deathFall = 1; deathTick = 0; airSeq = null; falls = false; Change( 16 );
 					if ( FaithDrivers.Falls.GetValueOrDefault( "FallingDriver" ) is { } fd )
 					{
-						var again = FaithArc.Begin( fd, F( here / Metre ), F( airV ), F( ahead ), FaithDrivers.Gravity );
-						again.Up = airV.z; again.Speed = new Vector2( airV.x, airV.y ).Length; again.TakeOffDir = arc.TakeOffDir; arc = again;
+						var own = airV - S( arc.Carry );
+						var again = FaithArc.Begin( fd, F( here / Metre ), F( own ), F( ahead ), FaithDrivers.Gravity );
+						again.Up = own.z; again.Speed = new Vector2( own.x, own.y ).Length; again.TakeOffDir = arc.TakeOffDir; again.Carry = arc.Carry; arc = again;
 					}
 				}
 				if ( deathFall > 0 )
@@ -425,11 +465,14 @@ public sealed partial class CatalystFaithMode : MoveMode
 				}
 				else if ( falls )
 				{
-					// the Fall node's ways, in its order (read 2026-12-21; splines, zip line, soft landing, JumpTurn180, MAG rope and glass not built):
+					// the Fall node's ways, in its order (read 2026-12-21; soft landing, JumpTurn180, MAG rope and glass not built):
 					// Hang (HasLedge & !CrouchHold), [LandConduit: above], Jump IF Input.Jump & Wallrun.LateJumpAllowed, WallrunLow IF Input.Jump in
 					// LowWallrun (its entry IsLowWallrunAllowed & Input.Moving), Vault, Springboard, Wallrun (after its first update)
+					// before the ledge, a bar ahead (not a mere beam) while Ctrl is up, or a beam at her feet (CatalystFaith.Bars.cs)
+					if ( IntoBar( here, airV, dt, "fall", !held.Duck, true, hangs: true ) is { } onBarF ) return onBarF;
 					if ( HangEntry( here, airV ) && BeginHang( here, airV, false ) ) return HangStep( here, dt );
 					if ( RailFromAir( here, airV ) is { } onRail ) return onRail; // the Fall node's ladders and pipes (CatalystFaith.Rails.cs)
+					if ( IntoZip( here, airV, dt, "fall" ) is { } onZipF ) return onZipF; // a zip line ahead (CatalystFaith.Zipline.cs)
 					if ( JumpPressed && LateWallJumpAllowed && LateJump( here, ahead, right, airV, dt, currentMove, "late wall jump" ) is { } lateWall ) return lateWall;
 					if ( JumpPressed && LowWallrunOpen() && magnitude > 1.5e-5f && LowWallrunAllowed( airV.z ) ) { wallObstacle = obstacle; return BeginWall( false, here, airV, dt, low: true ); }
 					if ( VaultEntry( here, airV.z, new Vector2( airV.x, airV.y ).Length ) && BeginVault( here, airV ) ) return VaultStep( here, dt );
@@ -446,12 +489,17 @@ public sealed partial class CatalystFaithMode : MoveMode
 					// the Jump node's: Vault IF Movement.IsInJumpState (the whole jump), Pipe / Ladder ahead (facing it, !Input.CrouchHold; any time), Hang
 					// in JumpBranch, WallClimb and Wallrun in JumpBranch, Springboard in JumpBranch on Space held (CatalystFaith.Springboard.cs). The
 					// JumpFromSplineOrHang node (its JumpOffSeq rows): Hang in JumpBranch, then Ladder / Pipe ahead (facing it) in JumpBranch
-					bool offHang = airSeq?.Name.EndsWith( "JumpOffSeq" ) == true, jumpBranch = airSeq is null || airSeq.Open( "JumpBranch", airTick );
-					if ( VaultEntry( here, airV.z, new Vector2( airV.x, airV.y ).Length ) && BeginVault( here, airV ) ) return VaultStep( here, dt );
+					bool offHang = JumpsOff( airSeq ), jumpBranch = airSeq is null || airSeq.Open( "JumpBranch", airTick );
+					if ( !offHang && VaultEntry( here, airV.z, new Vector2( airV.x, airV.y ).Length ) && BeginVault( here, airV ) ) return VaultStep( here, dt );
 					if ( !offHang && !held.Duck && RailAhead( here, airV, "jump" ) is { } onRailJ ) return onRailJ;
 					if ( jumpBranch && HangEntry( here, airV ) && BeginHang( here, airV, airSeq is not null ) ) return HangStep( here, dt );
 					if ( offHang && jumpBranch && RailAhead( here, airV, "jump from spline or hang" ) is { } onRailH ) return onRailH;
+					// then a bar ahead or a beam at her feet, and only then a vault, all in JumpBranch; the Jump node's bars come after its walls
+					if ( offHang && jumpBranch && IntoBar( here, airV, dt, "jump from spline or hang", true, true ) is { } onBarH ) return onBarH;
+					if ( offHang && jumpBranch && VaultEntry( here, airV.z, new Vector2( airV.x, airV.y ).Length ) && BeginVault( here, airV ) ) return VaultStep( here, dt );
 					if ( IntoWall( here, airV, magnitude, angle, dt ) is { } onWall ) return onWall;
+					if ( !offHang && jumpBranch && IntoBar( here, airV, dt, "jump", true, true ) is { } onBarJ ) return onBarJ;
+					if ( jumpBranch && IntoZip( here, airV, dt, offHang ? "jump from spline or hang" : "jump" ) is { } onZip ) return onZip; // both have the zip line after those
 					if ( held.Jump && SpringboardAllowed( here ) && (airSeq is null || airSeq.Open( "JumpBranch", airTick )) && BeginSpringboard( here, dt ) is { } sprung ) return sprung;
 				}
 				arc.Steer( F( stick ), F( here / Metre ), dt );
@@ -464,9 +512,11 @@ public sealed partial class CatalystFaithMode : MoveMode
 
 		if ( !airborne )
 		{
-			var floor = Floor();
+			var floor = Floor(); SlipKernel( here, floor );
 			// the quick turn (Faith.ArmsAndHands, a layer over this flow): Q pressed (CatalystFaith.Springboard.cs)
 			QuickTurnStep( floor, dt );
+			// down a slope without a say in it (CatalystFaith.UncontrolledSlide.cs); null: out of it, into what follows below
+			if ( slip != Slips.None && SlipStep( here, ahead, right, move, floor, dt ) is { } slipV ) return slipV;
 			// a dash node (Shift, CatalystFaith.Springboard.cs): its ways out, then its driver; null: out into Locomotion or Fall, which go on below
 			if ( dashing != Dashes.None && DashStep( here, ahead, right, stick, magnitude, floor, dt ) is { } dashV ) return dashV;
 			// her posture, every step from her own state (s&box does not stand up in the air, which left it ducked): crouched while she crouches
@@ -480,7 +530,7 @@ public sealed partial class CatalystFaithMode : MoveMode
 			bool rollOn = floor is null && seq is not null && ReferenceEquals( seq, rollSeq ) && !seq.Open( "MoveOut", seqTick ) && seqTick < seq.Ticks;
 			// a CollisionDriver's clip that lifts her (the still crouch jump's hop): off her floor while its trajectory is up, no fall (no FallOut there)
 			bool lifted = seq is not null && floor is null && !airborne && seq.DriverAt( seqTick )?.Contains( "CollisionDriverAsset" ) == true && SeqRise( seqTick ) > 0.02f;
-			bool inSequence = seq is not null && (floor is not null || pair is not null || rollOn || lifted) && !(JumpPressed && !rollOn && !ReferenceEquals( seq, crouchJumpOn ) && seq.Open( "JumpBranch", seqTick ));
+			bool inSequence = seq is not null && (floor is not null || pair is not null || rollOn || lifted) && !(JumpPressed && !rollOn && !ReferenceEquals( seq, crouchJumpOn ) && (seq.Open( "JumpBranch", seqTick ) || ReferenceEquals( seq, rollSeq ) && seq.Open( "MoveOut", seqTick )));   // the SkillRoll nodes jump in their MoveOut
 			if ( seq is not null && inSequence )
 			{
 				seqTick += dt * 60;
@@ -503,15 +553,18 @@ public sealed partial class CatalystFaithMode : MoveMode
 					// MoveEnemy node's BlendCurve 00710800, 32; the FlowAttack node's has none: the EndBranch window's own blend, which of the two
 					// a transition takes when both are there is not traced)
 					if ( missNode is not null ) { seqOutBlend = movedOut ? missOutMove : missOutEnd >= 0 ? missOutEnd : seq.EndBlend; missNode = null; }
-					pair = null; pairEnemy = null;
+					pair = null; pairEnemy = null; pairDoor = null;
 					seq = null; inSequence = false;
 					// the CrouchJump node at its EndBranch: the Crouch node (BezierBlend 24); LandConduit after it is never reached on her floor
 					if ( crouchJumpEnds ) { crouchJumpOn = null; ducks = Ducks.Crouch; low = true; slideToCrouchTick = -1; seqOutBlend = 24; }   // the pose code goes into the crouch (StartNode 4)
 				}
 				// a missed attack's node into itself or the other: in its MoveOut window, the other attack button (its entry conditions: below)
 				else if ( missNode is not null && seq.Open( "MoveOut", seqTick ) && (LightPressed || HeavyPressed) && BeginMiss( LightPressed, here, ahead, right, floor ) ) { }
+				// into UncontrolledSlideStart (its ENTRY UncontrollableSlide.Enter): the rolls' nodes in their SlideOut window, the missed attacks' at any time
+				if ( seq is not null && SlipEnter && (missNode is not null || ReferenceEquals( seq, rollSeq ) && seq.Open( "SlideOut", seqTick )) )
+				{ BeginSlip( Slips.Start, 8 ); return SlipDrive( here, move, floor ?? 0, dt ); }
 			}
-			else { if ( seq is not null && missNode is not null ) missNode = null; if ( seq is not null ) { pair = null; pairEnemy = null; } seq = null; }
+			else { if ( seq is not null && missNode is not null ) missNode = null; if ( seq is not null ) { pair = null; pairEnemy = null; pairDoor = null; } seq = null; }
 			if ( inSequence )
 			{
 				string driver = seq.DriverAt( seqTick ) ?? seqNodeDriver;
@@ -573,22 +626,32 @@ public sealed partial class CatalystFaithMode : MoveMode
 					}
 					return velocity * Metre + Vector3.Down * (floor ?? 0) / dt;
 				}
-				// a WalkingDriver: she walks on as on her floor (below)
+				// a WalkingDriver: she walks on as on her floor (below), by that driver's own settings; steering mode 0 turns her with the look, as walking
+				if ( seq.Steering.Any( w => seqTick >= w.From && seqTick <= w.To && w.What == "0" ) ) seqYaw = Controller.EyeAngles.yaw;
 			}
+			// a beam at her feet: the Locomotion node's (while she moves) and the slides' (CatalystFaith.Bars.cs), before the ladders and pipes
+			if ( seq is null && (ducks == Ducks.None && velocity.WithZ( 0 ).Length > 0.1f || ducks == Ducks.Slide || slideToCrouchTick >= 0) && IntoBar( here, velocity.WithZ( 0 ), dt, ducks == Ducks.None ? "locomotion" : "slide", false, true ) is { } onBeam ) return onBeam;
 			// the Locomotion node's ladders and pipes (CatalystFaith.Rails.cs)
-			if ( RailFromGround( here, magnitude, angle ) is { } toRail ) return toRail;
+			// (none of the nodes that play a sequence on a walking driver has them: HeavyLanding, SkillRoll, CrouchJump, Slide BoostOut)
+			if ( !inSequence && RailFromGround( here, magnitude, angle ) is { } toRail ) return toRail;
 			// CrouchConduit (Input.CrouchEnter = Left Ctrl pressed): running (Character.IsRunning, faster than 4 m/s) slides, else crouches
 			// the Locomotion node into Vault IF Input.Jump & !FaithLoco.IsWalkingOrRunning (2 m/s or slower); faster, the jump comes first
-			if ( JumpPressed && ducks == Ducks.None && new Vector2( velocity.x, velocity.y ).Length <= 2 )
+			if ( JumpPressed && !inSequence && ducks == Ducks.None && new Vector2( velocity.x, velocity.y ).Length <= 2 )
 			{
 				AnalyzeForVault( here, velocity, magnitude, angle );
 				if ( VaultEntry( here, 0, new Vector2( velocity.x, velocity.y ).Length ) && BeginVault( here, velocity ) ) return VaultStep( here, dt );
 			}
 			Duck( floor, magnitude, move, dt );
+			// into the UncontrolledSlide node: Slide Start in its SlideOut window, Slide and Crouch at once, CrouchWalk IF UncontrollableSlide.EnterDelayed
+			if ( seq is null && SlipEnter && (ducks == Ducks.Slide ? FaithPoses.Sequence( "CrouchSlideSeq" ) is not { } slideStart || slideTick >= slideStart.Ticks || slideStart.Open( "SlideOut", slideTick )
+				: ducks == Ducks.Crouch && slideToCrouchTick < 0 && (magnitude <= 1.5e-5f || SlipEnterDelayed)) )
+			{ BeginSlip( Slips.Slide, ducks == Ducks.Slide ? 8 : 16 ); return SlipDrive( here, move, floor ?? 0, dt ); }
 			// the Slide BoostOut node began this step (Duck): none of the Locomotion node's ways this step (its dash took the same press)
 			if ( seq is not null && seqTick <= 0 && ReferenceEquals( seq, boostSeq ) ) return velocity * Metre + Vector3.Down * (floor ?? 0) / dt;
 			// the Slide BoostOut and CrouchJump nodes have no Jump way out (their walking drivers walk her on below)
-			bool nodeHolds = seq is not null && (ReferenceEquals( seq, boostSeq ) || ReferenceEquals( seq, crouchJumpOn ));
+			// ... nor has a sequence without a JumpBranch (the late crouch landings: MoveOut, above). Ours: a press before a JumpBranch opens jumps at once
+			// (FallingLandFailNoDamageSeq, ticks 0..4; the game keeps it, Input.Jump.Buffered, for how long is not traced)
+			bool nodeHolds = seq is not null && (ReferenceEquals( seq, boostSeq ) || ReferenceEquals( seq, crouchJumpOn ) || inSequence && !seq.Branches.Any( b => b.What == "JumpBranch" ));
 			bool jumpWanted = JumpPressed && !nodeHolds && ducks != Ducks.Slide && !(ducks == Ducks.Crouch && (move.x < 0 || MathF.Abs( move.y ) > 0.5f && move.x <= 0));
 			if ( jumpWanted || floor is null )
 			{
@@ -610,7 +673,9 @@ public sealed partial class CatalystFaithMode : MoveMode
 				if ( setting is not null )
 				{
 					// out of a roll that ran off an edge (its MoveOut): the Fall node, on along the arc the roll was on (ours: the arc kept, not begun anew)
-					airborne = true; arc = !jumps && rollArc is not null ? rollArc : FaithArc.Begin( setting, F( here / Metre ), F( velocity ), F( ahead ), FaithDrivers.Gravity ); rollArc = null; meant = null; Stand();
+					airborne = true; arc = !jumps && rollArc is not null ? rollArc : FaithArc.Begin( setting, F( here / Metre ), F( velocity ), F( ahead ), FaithDrivers.Gravity ); rollArc = null; meant = null;
+					if ( low && ducks == Ducks.None && CanStand() ) low = false; // off a sequence that collides crouched: standing in the air (a crouch jump stays low)
+					Stand();
 					// a jump's take-off reads this frame's jump ledge (the analysis runs every frame in the game): the jump assist
 					if ( jumps ) { AnalyzeForVault( here, velocity, magnitude, angle ); assistNote = "-"; JumpAssist( here ); }
 					jumpStartZ = here.z; rollTaps = 0; seq = null; jumpStart = here; if ( jumps ) { hasJumped = true; currentMove = 2; } // Character.JumpStartPosition; the Jump node's Wallrun.HasJumped; the jump sequence's CurrentMove
@@ -625,6 +690,8 @@ public sealed partial class CatalystFaithMode : MoveMode
 					return (to - here) / dt;
 				}
 			}
+			// the Locomotion node into UncontrolledSlideStart IF UncontrollableSlide.EnterDelayed (AccelBlend 16), after its Jump
+			if ( !inSequence && ducks == Ducks.None && SlipEnterDelayed ) { BeginSlip( Slips.Start, 16 ); return SlipDrive( here, move, floor ?? 0, dt ); }
 			// the Locomotion node into Springboard IF Springboard.IsAllowed & Input.JumpHold & Springboard.HasSighting: after its Jump transition
 			// (a fresh press jumps), e.g. landed on an obstacle's top with Space still held, once she is past its edge (kernel: within 1 m, 0.5 s)
 			// the Locomotion node into StartDash (after its Jump and the missed attacks, before the Springboard on JumpHold): Shift
@@ -649,7 +716,12 @@ public sealed partial class CatalystFaithMode : MoveMode
 			bool sprint = !held.Walk;
 			// sliding: SlideUnlockDriver (Unlock.LongSlide taken as unlocked, as the fast roll) else SlideDriver; crouched: CrouchWalkDriver
 			var s = ducks switch { Ducks.Slide => FaithDrivers.LongSlide ?? FaithDrivers.Slide, Ducks.Crouch => FaithDrivers.Crouch, _ => sprint ? FaithDrivers.Sprint : FaithDrivers.Walk } ?? FaithDrivers.Walk;
-			velocity = WalkTicks( s, ahead, right, stick, magnitude, angle, dt );
+			// a sequence on a walking driver goes by that driver's settings: the late crouch landings (FallingLandFailRunningSeq to tick 98, SoftLandingRunning-
+			// FastImpactSeq to 45) and the crouch jumps' ends by CrouchWalkDriver, 2 m/s (user 2026-12-25: she slid along at her running speed)
+			bool withStickOn = true;
+			if ( inSequence && (seq.DriverAt( seqTick ) ?? seqNodeDriver) is { } walker && walker.StartsWith( "WalkingDriverAsset:" ) && FaithDrivers.WalkDrivers.TryGetValue( walker["WalkingDriverAsset:".Length..].Split( '|' )[0], out var own ) )
+			{ s = sprint ? own.Sprint ?? own.Setting : own.Setting; withStickOn = own.Stick; }
+			velocity = WalkTicks( s, ahead, right, withStickOn ? stick : Vector3.Zero, withStickOn ? magnitude : 0, withStickOn ? angle : 0, dt );
 			if ( ducks == Ducks.None ) { ResetMoves(); currentMove = 1; } // the Locomotion node's Query.ResetMoves and CurrentMove Walk
 			else currentMove = ducks == Ducks.Slide || slideToCrouchTick >= 0 ? 6 : 19; // Slide Start / Slide / SlideToCrouch: 6; Crouch / CrouchWalk: 19 (their IntegerGameStateTags)
 			// on her floor: down onto it within the step (the walking driver's floor snap, 0x142f3bd90, keeps her on it)
@@ -857,35 +929,48 @@ public sealed partial class CatalystFaithMode : MoveMode
 		float ticksToTarget = MathF.Round( 60 * dist / Math.Clamp( velocity.Length + 2, 4, 10 ) ), entry = chain && kind == 2 && p.ComboInFrom >= 0 ? p.ComboInFrom : p.Entry( ticksToTarget );
 		if ( !e.PairStruck( p.Key, entry, GameObject, hp, fatal ) ) { pairNote = $"enemy has no half for {p.Name}"; return false; }
 		e.PairKind = kind; pairQueued = 0;
-		pair = p; pairEnemy = e; seq = q; seqTick = entry; seqNodeDriver = null; seqSteers = false; seqHeavy = false; rollArc = null; seqOutBlend = -1; missNode = null;
-		// the pair's space in the world: her trajectory now is the slave's at the entry tick
-		var at = p.SlavePath[Math.Clamp( (int)entry, 0, p.SlavePath.Length - 1 )]; anchorYaw = BodyYaw() - at.Facing;
-		anchorAt = here - Rotation.FromYaw( anchorYaw ) * new Vector3( at.X, at.Y, at.Z ) * Metre;
-		seqYaw = anchorYaw + at.Facing; // her pose is drawn against her trajectory (every clip gets one fixed trajectory frame): the body faces the trajectory
-		ResetMoves(); currentMove = 20; // the DisarmAndAttack Slave Node's CurrentMove tag (20; 26 / 27 by other tags: not split here)
-		Change( 10 ); shows = Shows.Sequence; node = -1;   // the blend into the slave node is not read (another flow): 10 ticks
+		StartPair( p, q, entry, here ); pairEnemy = e; currentMove = 20; // the DisarmAndAttack Slave Node's CurrentMove tag (20; 26 / 27 by other tags: not split here)
 		pairNote = $"{(chain ? pairNote + " > chained " : "")}{(kind == 0 ? "flow" : kind == 1 ? "move" : "combo")} situation {situation} -> {p.Name}{(fatal ? " (takedown)" : "")}, {hp} HP of {H}, ticks to target {ticksToTarget} -> entry {entry:0}";
 		return true;
 	}
 
+	/// <summary>She is the slave of a pair from now on, at that tick of it.</summary>
+	void StartPair( AntPair p, FaithSequence q, float entry, Vector3 here )
+	{
+		pair = p; pairEnemy = null; pairDoor = null; pairJoined = entry; seq = q; seqTick = entry; seqNodeDriver = null; seqSteers = false; seqHeavy = false; rollArc = null; seqOutBlend = -1; missNode = null;
+		// the pair's space in the world: her trajectory now is the slave's at the entry tick
+		var at = p.SlavePath[Math.Clamp( (int)entry, 0, p.SlavePath.Length - 1 )]; anchorYaw = BodyYaw() - at.Facing;
+		anchorAt = here - Rotation.FromYaw( anchorYaw ) * new Vector3( at.X, at.Y, at.Z ) * Metre;
+		seqYaw = anchorYaw + at.Facing; // her pose is drawn against her trajectory (every clip gets one fixed trajectory frame): the body faces the trajectory
+		ResetMoves(); Change( 10 ); shows = Shows.Sequence; node = -1;   // into the slave node by a TimeScaleBlend, whose length is not read: 10 ticks
+	}
+
+	/// <summary>Where the pair's own space lies in the world by its master, who is somewhere in it now: a door by its hinge, an enemy by its half's way.</summary>
+	(float Yaw, Vector3 At)? PairSpace( float now )
+	{
+		if ( pairDoor.IsValid() ) return (pairDoor.Space.Rotation.Yaw(), pairDoor.Space.Position);
+		if ( !pairEnemy.IsValid() || pair.MasterPath is not { Length: > 0 } way ) return null; var m = way[Math.Clamp( (int)MathF.Round( now ), 0, way.Length - 1 )];
+		float yaw = pairEnemy.WorldRotation.Yaw() - m.Facing; return (yaw, pairEnemy.WorldPosition - Rotation.FromYaw( yaw ) * new Vector3( m.X, m.Y, m.Z ) * Metre);
+	}
+
 	/// <summary>
-	/// A step through the pair's slave half. Before AlignmentStartTime her trajectory follows the slave's path through the pair's space, laid
-	/// where she was when it began; from then each tick covers its share of the way to her place against the enemy (master x the pair's
-	/// placement: the anchor moves onto the enemy's) until AlignmentEndTime; after that a walking driver moves her (ComboAttackSlaveCollisionDriver
-	/// and the like), else the path again from her place. Her body faces the path's facing (her poses are drawn against her trajectory). Null: not handled.
+	/// A step through the pair's slave half. From the tick she joined each tick covers its share of the way to her place against the master (the
+	/// anchor moves onto the master's space), which she has at <see cref="AntPair.AlignedBy"/>; there she is held until the pair lets her go
+	/// (0x142d03bf0, 0x142d03ef0; until 2026-12-25 the mount took AlignmentStartTime for the beginning of it). After that a walking driver moves
+	/// her (ComboAttackSlaveCollisionDriver and the like), else the path again from her place. Her body faces the path's facing (her poses are
+	/// drawn against her trajectory). Null: not handled.
 	/// </summary>
 	Vector3? PairStep( Vector3 here, Vector3 ahead, Vector3 right, Vector3 stick, float magnitude, float angle, float? floor, string driver, float dt )
 	{
 		var path = pair.SlavePath; float now = seqTick, before = now - dt * 60;
 		(float X, float Y, float Z, float Facing, float Base) At( float t ) => path[Math.Clamp( (int)MathF.Round( t ), 0, path.Length - 1 )];
-		if ( pairEnemy.IsValid() && now >= pair.AlignStart && before < pair.AlignEnd + 1 )
+		float by = pair.AlignedBy( pairJoined ), until = pair.HeldUntil( pairJoined );
+		if ( before < until && PairSpace( now ) is { } space )
 		{
-			// AlignmentCollisionDriver (0x142d04e00): the anchor goes onto the enemy's: its yaw is the master's facing there, its place the master's
-			float yawTo = pairEnemy.WorldRotation.Yaw() - pair.MasterFacing; var atTo = pairEnemy.WorldPosition - Rotation.FromYaw( yawTo ) * new Vector3( pair.MasterX, pair.MasterY, pair.MasterZ ) * Metre;
-			float from = MathF.Max( before, pair.AlignStart ), left = pair.AlignEnd - from, w = now >= pair.AlignEnd || left <= 1e-3f ? 1 : Math.Clamp( (now - from) / left, 0, 1 );
-			anchorYaw += Wrap( yawTo - anchorYaw ) * w; anchorAt += (atTo - anchorAt) * w;
+			float left = by - before, w = left <= 1e-3f ? 1 : Math.Clamp( (now - before) / left, 0, 1 );
+			anchorYaw += Wrap( space.Yaw - anchorYaw ) * w; anchorAt += (space.At - anchorAt) * w;
 		}
-		if ( now >= pair.AlignEnd && driver is not null && driver.StartsWith( "WalkingDriverAsset:" ) && FaithDrivers.WalkDrivers.TryGetValue( driver["WalkingDriverAsset:".Length..].Split( '|' )[0], out var wd ) )
+		if ( now >= until && driver is not null && driver.StartsWith( "WalkingDriverAsset:" ) && FaithDrivers.WalkDrivers.TryGetValue( driver["WalkingDriverAsset:".Length..].Split( '|' )[0], out var wd ) )
 		{
 			velocity = WalkTicks( wd.Setting, ahead, right, wd.Stick ? stick : Vector3.Zero, wd.Stick ? magnitude : 0, wd.Stick ? angle : 0, dt );
 			var a = At( now ); seqYaw = anchorYaw + a.Facing;
@@ -908,9 +993,10 @@ public sealed partial class CatalystFaithMode : MoveMode
 		for ( int t = 0; t < ticks; t++ )
 		{
 			float turn = turnDue / (ticks - t); turnDue -= turn;
-			v = S( FaithDrivers.WalkStep( s, F( v ), F( ahead ), F( right ), F( stick ), magnitude, angle, turn, Tick ) );
+			// on what she cannot stand on the stick, the friction and the turn count for nothing (CatalystFaith.UncontrolledSlide.cs)
+			v = floorSlips ? SlipOff( v, ahead ) : S( FaithDrivers.WalkStep( s, F( v ), F( ahead ), F( right ), F( stick ), magnitude, angle, turn, Tick ) );
 		}
-		ticksDue -= ticks * Tick; wasWalking = true; return v;
+		slipsOff = floorSlips; ticksDue -= ticks * Tick; wasWalking = true; return v;
 	}
 
 	/// <summary>
@@ -981,11 +1067,15 @@ public sealed partial class CatalystFaithMode : MoveMode
 		// (-55..88, 6.28 rad/s) and its climbs' / corners' sequences, the JumpFromSplineOrHang node's (-45..45), a sequence's (landings: the
 		// stumble FallingLandFail* 0..5 pitch), the wall-climb's CameraConstraintTag (yaw -60..60, pitch -70..90), a vault's, the slide's
 		var tag = rail != Rails.None ? (railSeq?.LimitAt( Shown( railTick ) ) ?? FaithPoses.GameNode( RailNodeName() )?.LimitAt( 0 ))   // the ladder / pipe nodes: yaw -360..360 (CatalystFaith.Rails.cs)
+			: bar is not null ? BarLimit()
+			: zip != Zips.None ? FaithPoses.GameNode( ZipNode )?.LimitAt( 0 )
+			: around is not null ? (around.LimitAt( Shown( aroundTick ) ) ?? FaithPoses.GameNode( CornerNode )?.LimitAt( 0 ))
 			 : hang != Hangs.None ? (hangSeq?.LimitAt( Shown( hangTick ) ) ?? FaithPoses.HangNode?.LimitAt( 0 ))
 			: vault is not null ? vault.LimitAt( Shown( vaultTick ) )
 			: wall is not null || wallMove != WallMoves.None ? (wallSeq?.LimitAt( Shown( wallTick ) ) ?? WallNodeLimit())
 			: coiled ? FaithPoses.GameNode( "Coil Node" )?.LimitAt( 0 )
-			: shows == Shows.Air && airSeq?.Name.EndsWith( "JumpOffSeq" ) == true ? FaithPoses.JumpFromHangNode?.LimitAt( 0 )
+			: shows == Shows.Air && JumpsOff( airSeq ) ? FaithPoses.JumpFromHangNode?.LimitAt( 0 )
+			: slip != Slips.None ? (slipSeq?.LimitAt( Shown( slipTick ) ) ?? FaithPoses.GameNode( SlipNode )?.LimitAt( 0 ))
 			: dashing != Dashes.None ? (dashSeq?.LimitAt( Shown( dashTick ) ) ?? FaithPoses.GameNode( dashNode )?.LimitAt( 0 ))
 			: shows == Shows.Sequence && seq is not null ? (seq.LimitAt( Shown( seqTick ) ) ?? (missNode is not null ? FaithPoses.GameNode( missNode )?.LimitAt( 0 ) : null))
 			: shows == Shows.Slide ? (FaithPoses.Sequence( "CrouchSlideSeq" ) is { } st && Shown( slideTick ) < st.Ticks ? FaithPoses.SlideStartNode : FaithPoses.SlideNode)?.LimitAt( 0 ) : null;
@@ -1023,8 +1113,11 @@ public sealed partial class CatalystFaithMode : MoveMode
 	}
 	float shownYawFrom = float.NaN, lastShownYaw;
 
+	/// <summary>Her hands are on something in the world: another body wearing her pose puts its own where hers are.</summary>
+	bool HandsHold => hang != Hangs.None || rail != Rails.None || around is not null || bar is not null || zip != Zips.None || vault is not null;
+
 	/// <summary>Her body's facing (her trajectory): the hang's, the vault's, the wall's, a landing sequence's, else her look.</summary>
-	float BodyYaw() => rail != Rails.None ? railYaw : hang != Hangs.None ? hangYawShown : vault is not null ? vaultYaw : wall is not null || wallMove != WallMoves.None ? wallYaw : shows == Shows.Sequence && seq is not null ? seqYaw : Controller.EyeAngles.yaw;
+	float BodyYaw() => rail != Rails.None ? railYaw : bar is not null ? barYaw : zip != Zips.None ? zipYaw : around is not null ? aroundYaw : hang != Hangs.None ? hangYawShown : vault is not null ? vaultYaw : wall is not null || wallMove != WallMoves.None ? wallYaw : shows == Shows.Sequence && seq is not null ? seqYaw : Controller.EyeAngles.yaw;
 
 	/// <summary>0x142ef97f0 for one axis: a change L of the value v, limited to [lo, hi] (off when either is past a whole turn), at most s back when outside, softened.</summary>
 	static float Limited( float change, float v, float lo, float hi, float s, float soft )
@@ -1033,7 +1126,7 @@ public sealed partial class CatalystFaithMode : MoveMode
 		bool outside = v > hi || v < lo;
 		float f = outside ? MathF.Min( MathF.Max( change, MathF.Min( s, lo - v ) ), -MathF.Min( s, v - hi ) ) : Math.Clamp( change, lo - v, hi - v );
 		float room = f >= 0 ? hi - v : v - lo;
-		return f * (soft > 0 ? Math.Clamp( room / soft, 0, 1 ) : 1);
+		return f * (soft > 0 ? Math.Clamp( room / soft, 0, 1 ) : room > 0 ? 1 : 0);   // room / 0 held to 0..1: nothing with the limits the wrong way round (yaw 360..-360 of the backwards exits off a ladder or pipe: the view is held)
 	}
 
 	/// <summary>
@@ -1122,6 +1215,8 @@ public sealed partial class CatalystFaithMode : MoveMode
 		float r = Controller.BodyRadius, h = coiled ? CoilCapsule( r ) : low ? Controller.DuckedHeight : Controller.BodyHeight;
 		var t = Scene.Trace.Capsule( new Capsule( Vector3.Up * (r + Skin), Vector3.Up * MathF.Max( r + Skin, h - r ), r ), from, to ).IgnoreGameObjectHierarchy( GameObject.Root );
 		if ( pair is not null && pairEnemy.IsValid() ) t = t.IgnoreGameObjectHierarchy( pairEnemy.GameObject );
+		if ( pair is not null && pairDoor.IsValid() ) t = t.IgnoreGameObjectHierarchy( pairDoor.GameObject );
+		LayerSweep( ref t );
 		return underfoot ? t.WithoutTags( "trigger", "water", "npc" ) : t.WithoutTags( "trigger", "water" );
 	}
 
@@ -1144,15 +1239,12 @@ public sealed partial class CatalystFaithMode : MoveMode
 	/// </summary>
 	void Kinematic( Vector3 move )
 	{
-		if ( move.Length < 1e-4f ) return; var here = WorldPosition; lastHit = null; stepNote = "-";
-		// s&box layer, not the game's: if her capsule is already inside something (it should never be: no sweep sets her inside), lift her
-		// out by up to her step height, else back to the last place she stood free
-		if ( Sweep( here, here + Vector3.Up * 0.01f ).Run().StartedSolid ) { here = Free( here ); WorldPosition = here; stepNote = "freed"; }
-		else lastFree = here;
+		if ( move.Length < 1e-4f ) return; var here = WorldPosition; lastHit = null; stepNote = "-"; LayerBeforeSweeps( ref here );
 		Vector3 to;
+		if ( slipsOff ) move += Vector3.Down * 2.455f * Metre * MathF.Max( Time.Delta, 1e-4f );   // the walking driver's pull on a floor she cannot stand on
 		if ( !airborne )
 		{
-			to = Slide( here, move.WithZ( 0 ), true );
+			to = Slide( here, move.WithZ( 0 ), !slipsOff );
 			if ( move.z < 0 ) { var down = Sweep( to, to + Vector3.Up * (move.z - Skin) ).Run(); if ( !down.StartedSolid ) to = down.Hit ? down.EndPosition + Vector3.Up * Skin : down.EndPosition; }
 			else if ( move.z > 0 ) { var rise = Sweep( to, to + Vector3.Up * move.z ).Run(); if ( !rise.StartedSolid ) to = rise.EndPosition; }
 		}
@@ -1163,31 +1255,12 @@ public sealed partial class CatalystFaithMode : MoveMode
 	/// <summary>Her floor as her crouched capsule finds it (the standing one may start inside a low ceiling and find none).</summary>
 	float? FloorCrouched() { bool was = low; low = true; var f = Floor(); low = was; return f; }
 
-	Vector3? lastFree;
-	Vector3 Free( Vector3 at )
-	{
-		// first her crouched capsule where she is (s&box layer, ours): a move that ended under a low ceiling crouches there, as the game's
-		// MovementSystem.CanNotStand ways do, rather than going back to where she last stood free (the user's 'teleported back', 2026-12-22)
-		if ( !low )
-		{
-			low = true;
-			if ( !Sweep( at, at + Vector3.Up * 0.01f ).Run().StartedSolid ) { if ( !airborne && ducks == Ducks.None ) { ducks = Ducks.Crouch; slideToCrouchTick = -1; } stepNote = "freed crouched"; return at; }
-			low = false;
-		}
-		for ( float h = 0.02f; h <= 0.24f; h += 0.02f ) { var p = at + Vector3.Up * h * Metre; if ( !Sweep( p, p + Vector3.Up * 0.01f ).Run().StartedSolid ) return p; }
-		// then out sideways (2026-12-21: letting go of a shelf left her capsule 6 cm into the shelf under her hands; the last free place was from
-		// before the climb, 2.3 m lower): eight ways round, 2 cm steps, up to 0.32 m (s&box layer too)
-		for ( float d = 0.02f; d <= 0.32f; d += 0.02f )
-			for ( int k = 0; k < 8; k++ ) { var p = at + Rotation.FromYaw( k * 45 ).Forward * d * Metre; if ( !Sweep( p, p + Vector3.Up * 0.01f ).Run().StartedSolid ) return p; }
-		return lastFree ?? at;
-	}
-
 	Vector3 Slide( Vector3 from, Vector3 move, bool step )
 	{
 		var at = from; var left = move;
 		for ( int i = 0; i < 3 && left.Length > 0.01f; i++ )
 		{
-			var tr = Sweep( at, at + left ).Run();
+			var tr = Sweep( at, at + left ).Run(); if ( tr.StartedSolid ) LayerInside( ref at, left, ref tr );
 			if ( tr.StartedSolid ) { stepNote = "inside"; break; } // starting inside something the sweep does not move her (0x142f3bd90: fraction 0)
 			if ( !tr.Hit ) { at = tr.EndPosition; break; }
 			// a walkable face (the game's collision move, mode 3: normal within 45 deg of up, 0x142ef7490) is slid along, the move keeping its
@@ -1337,6 +1410,8 @@ public sealed partial class CatalystFaithMode : MoveMode
 			_ => 0,
 		};
 		string pick = null, nodeDriver = null; bool canRoll = drop > 1, death = drop > 10, rolls = false;
+		// LandConduit's first way: UncontrolledSlideStart (its ENTRY UncontrollableSlide.Enter) IF !DeathLandingHeight, AccelBlend 16
+		slipIn = PamUncontrollableSlideEntity.At( Scene, here ); if ( SlipEnter && !death ) { BeginSlip( Slips.Start, 16 ); return; }
 		if ( canRoll && !death && crouch && rollTaps <= 1 ) { pick = FaithPoses.Table( "SkillRollFastDatabase" )?.PickGame( State ); nodeDriver = "CollisionDriverAsset:AnimationCrouchCollisionDriver|crouch"; rolls = true; }
 		else if ( canRoll && !death && crouch ) { pick = FaithPoses.Table( "SoftLandingDatabase" )?.PickGame( State ); rolls = true; }
 		else if ( drop > 2 ) pick = FaithPoses.Table( "MovementSystem.LandHardDatabase" )?.PickGame( State );
@@ -1386,7 +1461,7 @@ public sealed partial class CatalystFaithMode : MoveMode
 		// her CameraJoint as her blended pose has it (the camera rig's joint, CameraRigFeature CameraJointIndex 179)
 		// from where she is shown now and her yaw now (not the body's transform: her own update sets it after the controller has asked for the
 		// eye, which put the camera a frame behind her)
-		if ( model is not null && camera >= 0 && Body.IsValid() ) eye.Position = new Transform( ShownPosition(), Rotation.FromYaw( ShownBodyYaw() ) ).PointToWorld( model[camera].Position );
+		if ( model is not null && camera >= 0 && Body.IsValid() ) eye.Position = new Transform( ShownPosition(), ShownBody() ).PointToWorld( model[camera].Position );
 		else if ( Animated.IsValid() && Animated.TryGetBoneTransform( "CameraJoint", out var cj ) ) eye.Position = cj.Position;
 		return eye;
 	}
@@ -1404,8 +1479,8 @@ public sealed partial class CatalystFaithMode : MoveMode
 		// (in s&box's third-person view the camera orbits with the look: her animated camera joint is the first-person camera only)
 		if ( model is not null && camera >= 0 && Body.IsValid() && Controller is not null && !Controller.ThirdPerson )
 		{
-			var body = Rotation.FromYaw( ShownBodyYaw() ); var animated = body * model[camera].Rotation;
-			float relative = Wrap( Controller.EyeAngles.yaw - body.Angles().yaw );
+			var body = ShownBody(); var animated = body * model[camera].Rotation;   // tilted with her trajectory (CatalystFaith.UncontrolledSlide.cs)
+			float relative = Wrap( Controller.EyeAngles.yaw - lastShownYaw );
 			var looked = animated * Rotation.From( Controller.EyeAngles.pitch, relative, 0 );
 			view.Rotation = cameraAim <= 0 ? animated : Rotation.Slerp( animated, looked, Math.Clamp( cameraAim, 0, 1 ) );
 		}
@@ -1437,10 +1512,10 @@ public sealed partial class CatalystFaithMode : MoveMode
 		Body.WorldPosition = ShownPosition();
 		// her trajectory: on a wall the driver's; in a landing sequence the way it began (its clip moves her along it: the body turning with
 		// the mouse meanwhile made the roll tumble one way and travel another, user 2026-12-20); else her look
-		Body.WorldRotation = Rotation.FromYaw( ShownBodyYaw() );
-		// her own eyes in first person: the first-person set as an overlay, the third-person set (head included) and the hair cloth casting her
+		TiltStep( Time.Delta ); Body.WorldRotation = ShownBody();
+		// her own eyes in first person: the first-person set, the third-person set (head included) and the hair cloth casting her
 		// shadow only. In s&box's third-person view (the controller's ThirdPerson; user 2026-12-21) and to others: the third-person set with her
-		// head and hair as anyone sees it, the overlay set off. The hair's plain mesh stays off: the hair is the cloth (CatalystFaith.cs Clothe).
+		// head and hair as anyone sees it, the first-person set off. The hair's plain mesh stays off: the hair is the cloth (CatalystFaith.cs Clothe).
 		bool firstPerson = !IsProxy && View.Count > 0 && !(Controller?.ThirdPerson ?? false);
 		if ( WearsPlayer )
 		{
@@ -1500,6 +1575,8 @@ public sealed partial class CatalystFaithMode : MoveMode
 
 	void Change( int blendTicks )
 	{
+		// a second change before the first was ever shown: still out of what was shown last, which goes on playing under the blend
+		if ( blendLookup && fade == 0 && from is not null && from.Weight > 0 ) { fadeLength = blendTicks * Tick; return; }
 		SwanChange(); blendOutSeq = null;
 		connectFading = connectAge <= 2; connectFrom = placedConnect; yawFading = connectFading; yawFrom = placedYaw;
 		if ( pose is not null && pose.Weight > 0 )
@@ -1554,12 +1631,12 @@ public sealed partial class CatalystFaithMode : MoveMode
 			aimLeaving = cameraAim; aimFading = true; Change( seqOutBlend >= 0 ? (int)MathF.Round( seqOutBlend ) : held.Move.Length > 0.01f ? 15 : 10 ); seqOutBlend = -1; shows = Shows.Stand;
 			blendOutSeq = leaving; blendOutTick = leavingTick; blendOutLoops = false;   // it plays on under the blend (below)
 		}
-		if ( !airborne && shows != Shows.Sequence && shows != Shows.Dash && ducks != Ducks.None )
+		if ( !airborne && shows != Shows.Sequence && shows != Shows.Dash && shows != Shows.Slip && ducks != Ducks.None )
 		{
 			if ( ducks == Ducks.Slide ) shows = Shows.Slide;
 			else if ( shows != Shows.Crouch ) { shows = Shows.Crouch; StartNode( 4, local, speed ); }
 		}
-		else if ( !airborne && shows != Shows.Sequence && shows != Shows.Dash )
+		else if ( !airborne && shows != Shows.Sequence && shows != Shows.Dash && shows != Shows.Slip )
 		{
 			if ( shows is Shows.Slide or Shows.Crouch ) { shows = Shows.Stand; node = -1; }
 			var move = held.Move; var stick = new Vector3( move.x, -move.y, 0 );
@@ -1599,6 +1676,9 @@ public sealed partial class CatalystFaithMode : MoveMode
 				if ( slideToCrouchTick >= 0 && FaithPoses.Sequence( "CrouchSlideToCrouchSeq" ) is { } stcSeq ) AddSequence( stcSeq, MathF.Min( slideToCrouchTick, stcSeq.Ticks ), 1 );
 				else Loco( local, speed, dt );
 				break;
+			case Shows.Slip:
+				SlipPose( dt );
+				break;
 			case Shows.Dash:
 				// the speed run: ShiftFwdRunLayer's master, Shift_Forward_SyncPoint_Blend_Space (its lean and camera-only layers are not built); the
 				// sideways dashes: their blend item at Input.MagnitudeLeftRight +-1 (keyboard), in step with the sequence; else the sequence
@@ -1627,6 +1707,7 @@ public sealed partial class CatalystFaithMode : MoveMode
 					else if ( FaithPoses.Sequence( "FallToDeathFwdLoopSeq" ) is { } dlq ) AddSequence( dlq, deathTick % MathF.Max( dlq.Ticks, 1 ), 1 );
 				}
 				else if ( airSeq is not null ) AddSequence( airSeq, airTick, rest, loopLast: true );
+				else if ( falls && fallSeq is not null ) AddSequence( fallSeq, airTick, rest, loopLast: true );
 				else if ( falls && FaithPoses.Line( "FallBlendSpace" ) is { } fl )
 				{
 					var fw = fl.Weights( fallX ); for ( int i = 0; i < fw.Length; i++ ) if ( fw[i] > 0 ) AddSequence( FaithPoses.Sequence( fl.Sequence[i] ), airTick, fw[i] * rest, loopLast: true );
@@ -1667,6 +1748,15 @@ public sealed partial class CatalystFaithMode : MoveMode
 			case Shows.Rail:
 			RailPose();
 			break;
+			case Shows.Bar:
+				BarPose();
+				break;
+			case Shows.Zip:
+				if ( zip != Zips.None ) ZipPose();
+				break;
+			case Shows.Corner:
+				if ( around is not null ) AddSequence( around, MathF.Min( Shown( aroundTick ), around.Ticks ), 1 );
+				break;
 			case Shows.Wall:
 				AddSequence( wallSeq, Shown( wallTick ), 1 );
 				break;
@@ -1717,6 +1807,7 @@ public sealed partial class CatalystFaithMode : MoveMode
 		if ( standIdle != standAddIdle ) { standAddFrom = standAddShown; standAddIdle = standIdle; }
 		standAddShown = standAddFrom + ((standIdle ? 1 : 0) - standAddFrom) * Math.Clamp( fade, 0, 1 ); standAddTime += dt;
 		var standAdds = standAddShown > 1e-4f ? FaithAdditive.Stand : null;
+		ShakeStep( dt ); var shake = shakeShown > 1e-4f ? FaithAdditive.Shake : null; float shakeAt = shake is null ? 0 : MathF.Min( shakeTime, (shake.Clip.Frames - 1) / shake.Clip.Rate - 1e-4f );
 		var switchLayer = SwitchLayer();   // a switch on a ladder or pipe: its masked layer 1 (CatalystFaith.Rails.cs)
 		for ( int b = 0; b < bones; b++ )
 		{
@@ -1724,6 +1815,7 @@ public sealed partial class CatalystFaithMode : MoveMode
 			if ( switchLayer is { } sl ) { var lm = sl.Pose.Local( b ); float wr = sl.W * sl.Mask.Rot[b], wp = sl.W * sl.Mask.Pos[b]; if ( wr > 0 || wp > 0 ) l = new Transform( Vector3.Lerp( l.Position, lm.Position, wp ), Rotation.Slerp( l.Rotation, lm.Rotation, wr ) ); }
 			if ( idleAdd is { } ia ) l = LayAdditive( l, b, ia, addTime, idleAddW );
 			if ( standAdds is not null ) foreach ( var sa in standAdds ) l = LayPlain( l, b, sa, standAddTime, standAddShown * sa.Weight );
+			if ( shake is not null ) l = LayPlain( l, b, shake, shakeAt, shakeShown );
 			if ( b == camera && steady > 0 ) l = l.WithRotation( Rotation.Slerp( l.Rotation, Rotation.Identity, steady ) );
 			if ( b == camera && dip is { } d ) l = new Transform( l.Position + d.Position, l.Rotation * d.Rotation );
 			l = SwanLaid( b, l ); // FaithMainLayer's StandSwanNeck after its landing additive (CatalystFaith.Neck.cs)
@@ -1731,11 +1823,11 @@ public sealed partial class CatalystFaithMode : MoveMode
 		}
 		// two rigs, as in the game: the third-person body (Animated + Parts) gets the feet (RigOpList3P_Faith: footplant + PIK_3p,
 		// CatalystFaith.Feet.cs), the first-person one (View, and the camera) the hands (RigOpList1P: handplant + PIK, CatalystFaith.Hands.cs)
-		FeetIk( dt );
+		FeetIk( dt ); LayerFeet( dt );
 		HandsIk( dt );
 		var third = modelFeet is not null && modelFeet.Length == bones ? modelFeet : model;
 		for ( int b = 0; b < bones; b++ ) if ( boneOf[b] >= 0 ) m.SetBoneOverride( boneOf[b], third[b] );
-		SendPose( third, hang != Hangs.None || rail != Rails.None || vault is not null );   // to the other players (CatalystFaith.Network.cs)
+		SendPose( third, HandsHold );   // to the other players (CatalystFaith.Network.cs)
 		foreach ( var r in Parts.Concat( View ) )
 		{
 			if ( !r.IsValid() || r == Animated || !r.Enabled || r.Model is null || r.SceneModel is not { } pm || !pm.IsValid() ) continue;
@@ -1751,7 +1843,7 @@ public sealed partial class CatalystFaithMode : MoveMode
 			{
 				// her pose by her model's bone indices (the mount's FaithPoses order mapped onto her model)
 				var byModel = new Transform[Animated.Model.Bones.AllBones.Count()]; for ( int b = 0; b < bones; b++ ) if ( boneOf[b] >= 0 && boneOf[b] < byModel.Length ) byModel[boneOf[b]] = third[b];
-				retarget.ArmsToHers = hang != Hangs.None || rail != Rails.None || vault is not null;
+				retarget.ArmsToHers = HandsHold;
 				var cit = retarget.Pose( byModel, Animated.WorldTransform, worn.WorldTransform, wornPose );
 				wornPose = cit;
 				for ( int i = 0; i < cit.Length; i++ ) wsm.SetBoneOverride( i, cit[i] );

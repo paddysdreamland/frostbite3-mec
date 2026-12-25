@@ -129,13 +129,13 @@ public sealed class FaithLoader : ResourceLoader<CatalystMount>
 			}
 			first.Sequence.Name = FaithClips.Stand; first.Sequence.Blending = false; first.PlaybackRate = 0;
 			swep.Body = body; swep.Animated = first; swep.Parts = all; swep.Meshes = models.OrderBy( p => p.Mesh.Contains( "/upperbody/" ) ? 0 : 1 ).Select( p => p.Mesh ).ToList();
-			// her first-person set (RenderIn1p), drawn for her own eyes as an overlay (user 2026-12-20: in Catalyst the first-person body is an
-			// overlay; the engine's handling of RenderIn1p is not traced); the third-person set then only casts her shadow, head included
+			// her first-person set (RenderIn1p), for her own eyes, drawn in the world like everything else: what is in front of her hands hides them
+			// (until 2026-12-24 it was an overlay); the third-person set then only casts her shadow, head included
 			var firstPerson = player ? new HashSet<string>() : Host.Frostbite is { } fs1 ? FirstPerson( fs1 ) : new HashSet<string>();   // the player's body has its own
 			foreach ( var (mesh, model) in models.Where( p => firstPerson.Contains( p.Mesh ) ) )
 			{
 				var r = new GameObject( body, true, mesh[(mesh.LastIndexOf( '/' ) + 1)..] + "_1p" ).AddComponent<SkinnedModelRenderer>(); r.UseAnimGraph = false; r.Model = model;
-				r.BoneMergeTarget = first; r.RenderType = ModelRenderer.ShadowRenderType.Off; r.RenderOptions.Game = false; r.RenderOptions.Overlay = true;
+				r.BoneMergeTarget = first; r.RenderType = ModelRenderer.ShadowRenderType.Off;
 				swep.View.Add( r ); swep.ViewMeshes.Add( mesh );
 			}
 			if ( card is { IsError: false } ) CatalystSpawnIcon.Add( go, card );
@@ -160,7 +160,7 @@ public class CatalystFaithController : BaseCombatWeapon
 	[Property] public List<SkinnedModelRenderer> Parts { get; set; } = new();
 	/// <summary>Each part's mesh, in the order of Parts: its colours come from her customization (the arms without tattoos).</summary>
 	[Property] public List<string> Meshes { get; set; } = new();
-	/// <summary>Her first-person set (her customization's RenderIn1p unlocks), seen by her own eyes only, as an overlay; and their meshes.</summary>
+	/// <summary>Her first-person set (her customization's RenderIn1p unlocks), seen by her own eyes only; and their meshes.</summary>
 	[Property] public List<SkinnedModelRenderer> View { get; set; } = new();
 	[Property] public List<string> ViewMeshes { get; set; } = new();
 

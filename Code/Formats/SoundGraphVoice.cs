@@ -10,7 +10,7 @@ public sealed class SoundGraphVoice
 {
 	public const int Rate = 48000, Step = 480; const float Seconds = (float)Step / Rate;
 
-	sealed class Player { public Task<SoundSamples> Wave; public double At; public float Wait, Pitch, Gain; public bool Waiting, On, Fresh; public SoundFeed Feed; public short[][] Rows; public string Source; public int Take = -1, Segment; public bool Releasing, Going; }
+	sealed class Player { public Task<SoundSamples> Wave; public double At; public float Wait, Pitch, Gain; public bool Waiting, On, Fresh; public SoundFeed Feed; public short[][] Rows; public string Source; public int Take = -1, Segment; public bool Releasing, Going; public float[] Last, Cut; }
 	sealed class Memory { public float Value, Time, Level, From; public bool Was, On, Set, Releasing, Decaying; public float[] Z; public float[] Echo; public int Head; public double Phase; }
 
 	readonly SoundGraph graph; readonly SoundShelf shelf; readonly Random random; readonly float[] values; readonly bool[] fired; readonly string[] waves;
@@ -53,21 +53,33 @@ public sealed class SoundGraphVoice
 	/// <see cref="Keep"/>, its recordings stay decoded until it is ended, not only while something sounds (SoundShelf.Spare). Her voices had
 	/// neither until 2026-12-23: every take was decoded when picked, on the shared background queue, and the shelf's 40 places churned under
 	/// her five layers of random takes, so steps started late and the next step found the sampler still busy and was dropped (user: "some of
-	/// Faith's sounds get skipped"; a 75 s capture: 20 of 83 drops on concrete, whose 0.11-0.24 s steps cannot overlap at 0.20-0.30 s apart;
-	/// 42 on metal gantry, whose 0.8-1.7 s steps do overlap and are dropped by the game as well: one sampler plays one take at a time, its
-	/// SndPlayer's single slot frees when its last sample is rendered, 0x142e17410). The game keeps a patch's sound data loaded while it lives.
+	/// Faith's sounds get skipped"; a 75 s capture: 20 of 83 drops on concrete, whose 0.11-0.24 s steps cannot overlap at 0.20-0.30 s apart).
+	/// The game keeps a patch's sound data loaded while it lives.
 	/// </summary>
 	public bool Lasting;
 	/// <summary>Told to stop (End): its recordings may go once it is quiet.</summary>
 	public bool Ended => ending;
-	public bool Over => begun && coming.Count == 0 && players.Values.All( p => !p.On && !p.Waiting ) && !memory.Any( m => m.Key.Kind is "SinePlayer" or "EventSequencer" && m.Value.On );
+	public bool Over => begun && coming.Count == 0 && after.Count == 0 && players.Values.All( p => !p.On && !p.Waiting ) && !memory.Any( m => m.Key.Kind is "SinePlayer" or "EventSequencer" && m.Value.On );
+
+	/// <summary>
+	/// Where one output stands, for a patch whose outputs stand in different places (a film's two speakers, each at a screen): how far off, how
+	/// many degrees from where the listener looks, and how much is in between (<see cref="SoundGraph.Part.Cutoff"/>). <see cref="There"/>: it is
+	/// suddenly somewhere else, not on its way.
+	/// </summary>
+	public sealed class Spot { public SoundGraph.Part Output; public float Metres = 100, Off, Walls; public bool There = true; internal float At; internal float[] Z = new float[8]; }
+	/// <summary>The outputs by name, a row of <see cref="Read"/> for each, when they are kept apart; null: they all stand at <see cref="Distance"/> and are one.</summary>
+	public readonly Spot[] Spots;
+	/// <summary>The next step's samples of the recording the patch is given from outside, when whoever plays it has it in hand (a long film, read as it goes).</summary>
+	public float[] Fed;
 
 	/// <param name="first">the event it begins with, if not Start: a patch can hold the sounds of many things</param>
-	public SoundGraphVoice( SoundGraph graph, SoundShelf shelf, Random random, uint? first = null )
+	/// <param name="apart">its outputs stand in different places: <see cref="Spots"/></param>
+	public SoundGraphVoice( SoundGraph graph, SoundShelf shelf, Random random, uint? first = null, bool apart = false )
 	{
+		if ( apart ) Spots = graph.Outputs.OrderBy( o => o.Called, StringComparer.Ordinal ).Select( o => new Spot { Output = o } ).ToArray(); int around = apart ? Spots.Length : graph.Around;
 		if ( first is { } begins ) coming = new() { begins };
 		(this.graph, this.shelf, this.random) = (graph, shelf, random); values = new float[graph.Values]; fired = new bool[graph.Values]; waves = new string[graph.Values];
-		(o1, o2) = (new float[graph.Around], new float[graph.Around]); mix = Enumerable.Range( 0, graph.Around ).Select( _ => new float[Step] ).ToArray();
+		(o1, o2) = (new float[around], new float[around]); mix = Enumerable.Range( 0, around ).Select( _ => new float[Step] ).ToArray();
 		buffers = graph.Voices.Select( v => Enumerable.Range( 0, v.Channels ).Select( _ => new float[Step] ).ToArray() ).ToArray();
 		foreach ( var n in graph.Nodes.Concat( graph.Nodes.SelectMany( n => n.Parts ) ) ) { memory[n] = new(); if ( n.Kind is "Sampler" or "DivisibleLoopPlayer" ) players[n] = new(); }
 		foreach ( var n in graph.Nodes ) if ( n.Kind == "NumberGenerator" ) Put( n, "Y", n.A + random.NextSingle() * (n.B - n.A) );
@@ -77,8 +89,16 @@ public sealed class SoundGraphVoice
 
 	/// <summary>Let it end the way the patch ends.</summary>
 	public void End() { if ( ending ) return; ending = true; coming.Add( SoundGraph.Stop ); }
+	/// <summary>It is wanted again before it had ended: it goes on living.</summary>
+	public void Again() => ending = false;
 	/// <summary>Something happens to it.</summary>
-	public void Tell( uint what ) { coming.Add( what ); Listener?.Invoke( graph.Name, -1, "event", what.ToString() ); }
+	public void Tell( uint what )
+	{
+		// what comes after a stop comes a step later: a trigger and a release in one step end silent (0x142fee450)
+		if ( what != SoundGraph.Stop && coming.Contains( SoundGraph.Stop ) ) after.Add( what ); else coming.Add( what );
+		Listener?.Invoke( graph.Name, -1, "event", what.ToString() );
+	}
+	readonly List<uint> after = new();
 
 	/// <summary>
 	/// For the debug tools: every event told, every sampler started and every trigger not taken because the sampler still sounds
@@ -92,13 +112,37 @@ public sealed class SoundGraphVoice
 	void Put( SoundGraph.Part n, string port, float v ) { if ( n.Ports.TryGetValue( port, out var p ) && p.From >= 0 ) values[p.From] = float.IsFinite( v ) ? v : 0; }
 	void Fire( SoundGraph.Part n, string port ) { if ( n.Ports.TryGetValue( port, out var p ) && p.From >= 0 ) fired[p.From] = true; }
 
+	/// <summary>The place of the output an entry measures.</summary>
+	Spot Where( SoundGraph.Part entry ) { if ( Spots is not null && entry.Of >= 0 ) foreach ( var s in Spots ) if ( s.Output.Index == entry.Of ) return s; return null; }
+
+	/// <summary>
+	/// How loud each of its <see cref="Spots"/> would be, without making a sound: the gains before the output in the output's own voice, the output's
+	/// own and its fade. For telling what is worth playing.
+	/// </summary>
+	public void Weigh( Span<float> to )
+	{
+		Think(); Loudness( to );
+	}
+
+	/// <summary>How loud each of its <see cref="Spots"/> is as it was last reckoned (<see cref="Weigh"/>, <see cref="Read"/>).</summary>
+	public void Loudness( Span<float> to )
+	{
+		to.Clear(); if ( Spots is null ) return;
+		foreach ( var (_, jobs) in graph.Voices )
+		{
+			float gain = 1; foreach ( var j in jobs ) if ( j.Work == SoundGraph.Work.Filter && j.Part.Kind == "Gain" ) gain *= Of( j.Part, "Amplitude", 1 );
+			foreach ( var j in jobs ) if ( j.Work == SoundGraph.Work.Output ) for ( int i = 0; i < Spots.Length && i < to.Length; i++ ) if ( Spots[i].Output == j.Part ) to[i] = gain * MathF.Pow( 10, (j.Part.Gain + MixGain + j.Part.Fade( Spots[i].At )) / 20 );
+		}
+	}
+
 	// ---- the sums
 
 	void Think()
 	{
-		Array.Clear( fired ); (now, coming) = (coming, now); coming.Clear();
+		Array.Clear( fired ); (now, coming) = (coming, now); coming.Clear(); if ( after.Count > 0 ) { coming.UnionWith( after ); after.Clear(); }
 		// between two frames of the game it goes on as it went
 		if ( distance < 0 ) distance = Distance; else { distance -= Closing * Seconds; distance += (Distance - distance) * 0.15f; }
+		if ( Spots is not null ) foreach ( var s in Spots ) { s.At = s.There ? s.Metres : s.At + (s.Metres - s.At) * 0.15f; s.There = false; }
 		foreach ( var n in graph.Nodes )
 		{
 			var m = memory[n];
@@ -109,8 +153,8 @@ public sealed class SoundGraphVoice
 				case "MinMax": { float a = Of( n, "X" ), b = Of( n, "Y" ); Put( n, "Max", MathF.Max( a, b ) ); Put( n, "Min", MathF.Min( a, b ) ); break; }
 				case "RangeMapper": { float v = Of( n, "In" ), hit = n.HasDefault ? n.Default : 0; foreach ( var r in n.Ranges ) if ( v >= r.From && (v < r.To || v == r.To && r.From == r.To) ) { hit = r.Value; break; } Put( n, "Out", hit ); break; }
 				case "Send": foreach ( var e in n.Parts ) if ( e.Event && Fired( e, "In" ) ) { coming.Add( e.Hash ); Sent.Add( e.Hash ); } else if ( !e.Event ) Gives[e.Hash] = Of( e, "In" ); break;
-				case "Physics": Put( n, "Distance", distance ); Put( n, "Velocity", Velocity ); Put( n, "RelativeVelocity", MathF.Abs( Closing ) ); Put( n, "ElevationAngle", Elevation ); foreach ( var e in n.Parts ) Put( e, "Distance", distance ); break;
-				case "Orientation": foreach ( var e in n.Parts ) Put( e, "ListenerFovRelativeAngle", 1 - Off / MathF.Max( HalfView, 1 ) ); break;
+				case "Physics": Put( n, "Distance", distance ); Put( n, "Velocity", Velocity ); Put( n, "RelativeVelocity", MathF.Abs( Closing ) ); Put( n, "ElevationAngle", Elevation ); foreach ( var e in n.Parts ) Put( e, "Distance", Where( e )?.At ?? distance ); break;
+				case "Orientation": foreach ( var e in n.Parts ) Put( e, "ListenerFovRelativeAngle", 1 - (Where( e )?.Off ?? Off) / MathF.Max( HalfView, 1 ) ); break;
 				case "ScaleClamp": { float a = Of( n, "InMin" ), b = Of( n, "InMax" ), x = Of( n, "OutMin" ), y = Of( n, "OutMax" ); Put( n, "Out", x + (y - x) * (a == b ? 0 : Math.Clamp( (Of( n, "In" ) - a) / (b - a), 0, 1 )) ); break; }
 				case "Lfo": Put( n, "Out", n.A + (n.B - n.A) * Wander( n, m ) ); break;
 				case "NumberGenerator": if ( Fired( n, "Trigger" ) ) Put( n, "Y", n.A + random.NextSingle() * (n.B - n.A) ); break;
@@ -130,16 +174,22 @@ public sealed class SoundGraphVoice
 					if ( n.Waves.Length == 0 || !n.Ports.TryGetValue( "Wave", out var to ) || to.From < 0 ) break;
 					// where its index is not given it may begin anywhere (RandomStartIndex: the stumbles, bullet impacts and melee foley have
 					// played their first recording only until 2026-12-18), and told to move on it goes to any of them, or the next
+					// an index past the end is DefaultIndex (0 in all but three patches), then counted round (0x142fe8fc0, 0x142fe7810, 0x142fe10c0). Until
+					// 2026-12-25 it was the last recording: faith_handplant has 35, so her hands on wood, metal grates and the city's concrete (50 and up)
+					// played the garbage bag's
+					int waved = n.Waves.Length, otherwise = (int)Of( n, "DefaultIndex" );
 					if ( Connected( n, "Index" ) ) m.Value = Of( n, "Index" );
 					else
 					{
-						if ( !m.Set ) (m.Value, m.Set) = (n.RandomStart ? random.Next( n.Waves.Length ) : Of( n, "Index" ), true);
-						if ( Fired( n, "Advance" ) ) m.Value = n.Shuffled ? random.Next( n.Waves.Length ) : (m.Value + 1) % n.Waves.Length;
+						if ( !m.Set ) (m.Value, m.Set) = (n.RandomStart || n.Shuffled ? random.Next( waved ) : otherwise, true);
+						if ( Fired( n, "Advance" ) ) m.Value = n.Shuffled ? random.Next( waved ) : (m.Value + 1) % waved;
 					}
-					waves[to.From] = n.Waves[Math.Clamp( (int)m.Value, 0, n.Waves.Length - 1 )]; break;
+					int which = (int)m.Value; if ( which < 0 || which >= waved ) which = otherwise; waves[to.From] = n.Waves[(which % waved + waved) % waved]; break;
 				}
-				case "ValueSelector": { float v = Of( n, "Value" ); Put( n, "Out", n.Parts.FirstOrDefault( i => i.Amount == v ) is { } hit ? Of( hit, "Input" ) : 0 ); break; }
-				case "DeMux": if ( Fired( n, "Trigger" ) && n.Parts.Count > 0 ) Fire( n.Parts[Math.Clamp( (int)Of( n, "Value" ), 0, n.Parts.Count - 1 )], "Trigger" ); break;
+				// no entry for the value: the one for DefaultCaseValue, else what it gave last (0x143005a30)
+				case "ValueSelector": { float v = Of( n, "Value" ), d = Of( n, "DefaultCaseValue" ); if ( (n.Parts.FirstOrDefault( i => i.Amount == v ) ?? n.Parts.FirstOrDefault( i => i.Amount == d )) is { } hit ) m.Value = Of( hit, "Input" ); Put( n, "Out", m.Value ); break; }
+				// a value past the end sets nothing off, unless WrapValue counts it round (0x143044c20)
+				case "DeMux": if ( Fired( n, "Trigger" ) && n.Parts.Count > 0 ) { int at = (int)Of( n, "Value" ); if ( n.Wraps ) at = (at % n.Parts.Count + n.Parts.Count) % n.Parts.Count; if ( at >= 0 && at < n.Parts.Count ) Fire( n.Parts[at], "Trigger" ); } break;
 				case "AreaType": Put( n, "AreaType", Given.GetValueOrDefault( SoundGraph.Area ) ); break;
 				// the listener's kind of area, as AreaType (faith_footplant: its output is not connected)
 				case "ListenerAreaType": Put( n, "AreaType", Given.GetValueOrDefault( SoundGraph.Area ) ); break;
@@ -241,21 +291,24 @@ public sealed class SoundGraphVoice
 		}
 	}
 
+	/// <summary>How long a play that is cut off takes to die away (samples; ours, against the click).</summary>
+	const int CutLength = 96;
 	static float Cosine( float x ) => 0.5f - 0.5f * MathF.Cos( x * MathF.PI );
 
 	void Trigger( SoundGraph.Part n )
 	{
 		var p = players[n];
-		// a trigger while it still sounds (or is about to) is not taken: the game's sampler plays through one SndPlayer whose ring of segments
-		// is one long (its plugin's only construct parameter, default 1, 0x1420fdaa0 +0x6d / 0x1420fddd0; no SndPlayer in the game's patches
-		// sets it), and a play request finding that segment busy is dropped (0x142e18ba0 command 4 -> job 0x142e19bd0). So a sound still playing
-		// is not started again by the next step or landing. Not traced: whether the graph's sampler node sends a stop before a new play.
-		// (Until 2026-12-22 the run bass sweetener was played as all twelve of its segments in a row, 1.47 s; it is one 0.09-0.15 s hit:
-		// SoundPieces.loops.)
+		// a trigger while it still sounds ends that play and begins a new one: the sampler node keeps the trigger pending, sends its SndPlayer
+		// command 0 (0x142fef0e6; the player lets go of all its segments at once, 0x142e1a450) and starts when it is silent (0x142fee450, traced
+		// 2026-12-25). From 2026-12-22 to then the mount left such a trigger out, which is what the player itself does with a play request it has
+		// no free segment for (0x142e19bd0): crouched, every second step was lost, and on metal gantries half of all steps.
+		// (The run bass sweetener was once all twelve of its segments in a row, 1.47 s; it is one 0.09-0.15 s hit: SoundPieces.loops.)
+		// One that is about to play (its Delay, its recording not decoded yet) goes on as it is (ours: not traced)
 		if ( Listener is { } watch && Fired( n, "Trigger" ) )
-			watch( graph.Name, n.Index, p.On || p.Waiting ? "drop" : "start", $"{System.IO.Path.GetFileName( n.Wave ?? "" )} amp {Of( n, "Amplitude", 1 ):0.00} {(p.On && p.Wave is { IsCompletedSuccessfully: true, Result: { Data.Length: > 0 } now } ? $"{p.At / (now.Data.Length / now.Channels):0.00} through" : p.Waiting ? "waiting" : "")}" );
-		if ( Fired( n, "Trigger" ) && !p.On && !p.Waiting )
+			watch( graph.Name, n.Index, p.Waiting ? "drop" : p.On ? "again" : "start", $"{System.IO.Path.GetFileName( n.Wave ?? "" )} amp {Of( n, "Amplitude", 1 ):0.00} {(p.On && p.Wave is { IsCompletedSuccessfully: true, Result: { Data.Length: > 0 } now } ? $"{p.At / (now.Data.Length / now.Channels):0.00} through" : p.Waiting ? "waiting" : "")}" );
+		if ( Fired( n, "Trigger" ) && !p.Waiting )
 		{
+			if ( p.On ) p.Cut = p.Last;   // what it was at dies away over the next moment instead of a click (ours)
 			string wave = n.Wave; if ( n.Ports.TryGetValue( "ExternalWave", out var given ) && given.From >= 0 ) wave = waves[given.From] ?? wave;
 			// which take: the one the patch names by Variation (counted from 1), else as the wave says (SoundShelf.Choose)
 			// and which of its segments: SoundPieces.Start (one take can be several segments, played one at a time)
@@ -267,8 +320,9 @@ public sealed class SoundGraphVoice
 		}
 		// a release: with a LeadOut and a looping or instant-release sampler, the play goes over to one of its take's outro segments (0x142fee450 ->
 		// 0x142feab10: in the game's patches every looping sampler with a LeadOut also releases instantly, so the segment playing stops); else it stops.
-		// Not built: a LeadOut on a sampler that does not loop (2 of the game's samplers, the VTOL weapon servos) and the relative LeadOut (none)
-		if ( Fired( n, "Release" ) )
+		// Not built: a LeadOut on a sampler that does not loop (2 of the game's samplers, the VTOL weapon servos) and the relative LeadOut (none).
+		// Without InstantRelease the segment playing is not stopped (0x142fee450): one that does not loop plays to its end (8 samplers)
+		if ( Fired( n, "Release" ) && (n.InstantRelease || n.Looping) )
 		{
 			int outro = (p.On || p.Waiting) && !p.Releasing && n.LeadOut != 0 && (n.Looping || n.InstantRelease) && p.Take >= 0 && shelf.Open( p.Source ) is { } held ? held.Outro( p.Take, random ) : -1;
 			if ( outro < 0 ) (p.On, p.Waiting) = (false, false);
@@ -290,7 +344,10 @@ public sealed class SoundGraphVoice
 
 	void Play( SoundGraph.Part n, float[][] to )
 	{
-		var p = players[n]; float gain = Of( n, "Amplitude", 1 ), was = p.Fresh ? gain : p.Gain; if ( !p.On ) { p.Gain = gain; return; }
+		var p = players[n]; float gain = Of( n, "Amplitude", 1 ), was = p.Fresh ? gain : p.Gain;
+		if ( Fed is { } fed && Connected( n, "ExternalWave" ) ) { foreach ( var row in to ) for ( int i = 0; i < Step; i++ ) row[i] += fed[i] * (was + (gain - was) * i / Step); (p.Gain, p.Fresh) = (gain, false); return; }
+		if ( p.Cut is { } cut ) { p.Cut = null; for ( int c = 0; c < to.Length; c++ ) for ( int i = 0; i < CutLength; i++ ) to[c][i] += cut[c % cut.Length] * (1 - (i + 1f) / CutLength); }
+		if ( !p.On ) { p.Gain = gain; return; }
 		if ( p.Feed is { } feed )
 		{
 			if ( !feed.Ready || feed.Channels == 0 ) return; p.Rows ??= Enumerable.Range( 0, feed.Channels ).Select( _ => new short[Step] ).ToArray(); int got = feed.Read( p.Rows, 0, Step );
@@ -302,6 +359,7 @@ public sealed class SoundGraphVoice
 		bool many = p.Take >= 0 && shelf.Open( p.Source ) is { } segmented && segmented.Segments( p.Take ) > 1, round = n.Looping && !p.Releasing && !many;
 		// what comes nearer sounds higher; the patch says how much of that to take, and which of its recordings do
 		float bend = n.Bent ? Math.Clamp( 343 / MathF.Max( 343 - graph.Doppler * Closing, 50 ), 0.5f, 2 ) : 1, pitch = Math.Clamp( Of( n, "Pitch", 1 ) * bend, 0.05f, 4 ) * s.Rate / Rate, from = p.Fresh ? pitch : p.Pitch; double at = p.At;
+		var last = p.Last is { } held && held.Length == to.Length ? held : p.Last = new float[to.Length];
 		for ( int i = 0; i < Step; i++ )
 		{
 			int a = (int)at;
@@ -314,10 +372,10 @@ public sealed class SoundGraphVoice
 					if ( t.IsCompletedSuccessfully && t.Result is { Data.Length: > 0 } ns && ns.Channels == s.Channels && ns.Rate == s.Rate ) { at -= frames; p.Wave = t; s = ns; frames = s.Data.Length / s.Channels; a = Math.Min( (int)at, frames - 1 ); }
 					else { (p.Wave, p.Waiting, p.Wait, p.On, p.Going) = (t, true, 0, false, true); break; }
 				}
-				else { p.On = false; finished.Add( n ); break; }
+				else { p.On = false; if ( p.Last is not null ) Array.Clear( p.Last ); finished.Add( n ); break; }
 			}
 			int b = a + 1 < frames ? a + 1 : round ? 0 : a; float f = (float)(at - a), g = was + (gain - was) * i / Step;
-			for ( int c = 0; c < to.Length; c++ ) { int ch = c % s.Channels; float x = s.Data[a * s.Channels + ch], y = s.Data[b * s.Channels + ch]; to[c][i] += (x + (y - x) * f) * g; }
+			for ( int c = 0; c < to.Length; c++ ) { int ch = c % s.Channels; float x = s.Data[a * s.Channels + ch], y = s.Data[b * s.Channels + ch], made = (x + (y - x) * f) * g; to[c][i] += made; if ( i == Step - 1 ) last[c] = made; }
 			at += from + (pitch - from) * i / Step;
 		}
 		(p.At, p.Pitch, p.Gain, p.Fresh) = (at, pitch, gain, false);
@@ -464,8 +522,9 @@ public sealed class SoundGraphVoice
 					{
 						// how loud: its gain and fade, its mix group, and with EnableHdr its patch's Loudness placed in the window (HdrWindow);
 						// its VuMeter reads what comes into it, in decibels of full scale (-640 for nothing)
-						var part = job.Part; bool flat = part.Kind == "FlatOutput"; var m = memory[part];
-						float fade = part.Fade( distance ), baked = part.Gain + MixGain + fade, peak = 0, gain;
+						var part = job.Part; bool flat = part.Kind == "FlatOutput"; var m = memory[part]; int mine = -1; if ( Spots is not null ) mine = Array.FindIndex( Spots, s => s.Output == part ); var spot = mine >= 0 ? Spots[mine] : null;
+						if ( spot is not null ) Dull( spot, part.Cutoff( spot.At, spot.Walls ), x );
+						float fade = part.Fade( spot?.At ?? distance ), baked = part.Gain + MixGain + fade, peak = 0, gain;
 						foreach ( var row in x ) for ( int i = 0; i < Step; i++ ) peak = MathF.Max( peak, MathF.Abs( row[i] ) );
 						float vu = peak > 0 ? MathF.Max( 20 * MathF.Log10( peak / 32768f ), -640 ) : -640;
 						if ( part.Hdr )
@@ -477,9 +536,9 @@ public sealed class SoundGraphVoice
 						}
 						else { gain = MathF.Pow( 10, baked / 20 ); stepPlain = MathF.Max( stepPlain, fade ); }
 						// all around, channel by channel; one that stands somewhere goes into all there are
-						float g = Level * gain / (flat ? 1 : x.Length * MathF.Sqrt( mix.Length )), was = m.Set ? m.Value : g; (m.Value, m.Set) = (g, true);
+						float g = Level * gain / (flat ? 1 : spot is not null ? x.Length : x.Length * MathF.Sqrt( mix.Length )), was = m.Set ? m.Value : g; (m.Value, m.Set) = (g, true);
 						var into = part.Hdr ? mix : apart;
-						for ( int o = 0; o < into.Length; o++ ) for ( int c = 0; c < x.Length; c++ ) { if ( flat && c != o ) continue; var (row, sum) = (x[c], into[o]); for ( int i = 0; i < Step; i++ ) sum[i] += row[i] * (was + (g - was) * i / Step); }
+						for ( int o = 0; o < into.Length; o++ ) for ( int c = 0; c < x.Length; c++ ) { if ( flat && c != o || spot is not null && o != mine ) continue; var (row, sum) = (x[c], into[o]); for ( int i = 0; i < Step; i++ ) sum[i] += row[i] * (was + (g - was) * i / Step); }
 						break;
 					}
 				}
@@ -503,6 +562,20 @@ public sealed class SoundGraphVoice
 		return done;
 	}
 	float[][] plain; float[] p1, p2;
+
+	/// <summary>The low pass at the end of an output (its LowPassPlugin). Second order without resonance, as the patches' own filters: ours, the plugin's kind is not traced.</summary>
+	static void Dull( Spot s, float hertz, float[][] x )
+	{
+		if ( hertz < 1 ) { foreach ( var row in x ) Array.Clear( row ); Array.Clear( s.Z ); return; }
+		float w = MathF.Tau * MathF.Min( hertz, Rate * 0.45f ) / Rate, cos = MathF.Cos( w ), alpha = MathF.Sin( w ) / MathF.Sqrt( 2 ), a0 = 1 + alpha, b0 = (1 - cos) / 2 / a0, b1 = (1 - cos) / a0, a1 = -2 * cos / a0, a2 = (1 - alpha) / a0; bool open = hertz > 20000;
+		for ( int c = 0; c < x.Length && c < 4; c++ )
+		{
+			// all open it runs along unheard, so that it is in step when it closes
+			var row = x[c]; float p = s.Z[c * 2], q = s.Z[c * 2 + 1];
+			for ( int i = 0; i < Step; i++ ) { float v = row[i], y = b0 * v + p; p = b1 * v - a1 * y + q; q = b0 * v - a2 * y; if ( !open ) row[i] = y; }
+			(s.Z[c * 2], s.Z[c * 2 + 1]) = (p, q);
+		}
+	}
 
 	/// <summary>
 	/// The HDR window it plays in (<see cref="HdrWindow"/>), read as each step is made: its outputs with EnableHdr are as loud as the

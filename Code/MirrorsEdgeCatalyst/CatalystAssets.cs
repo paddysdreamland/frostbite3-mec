@@ -12,7 +12,7 @@ namespace Frostbite3.MirrorsEdgeCatalyst;
 /// The install's assets for somebody who wants to look through them: the editor's Catalyst Assets window (Editor/AssetWindow.cs).
 /// Everything is read on demand and held by whoever asked.
 /// </summary>
-public static class CatalystAssets
+public static partial class CatalystAssets
 {
 	static CatalystMount Host => Directory.Get( CatalystMount.MountIdent ) is CatalystMount { Frostbite: not null } mount ? mount : null;
 	public static bool Ready => Host is not null;

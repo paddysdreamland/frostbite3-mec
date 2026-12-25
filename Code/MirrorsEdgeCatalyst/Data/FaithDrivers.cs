@@ -84,7 +84,7 @@ public sealed class FaithFallSetting
 	public float AssistDistance, AssistPenalty = 1;
 	/// <summary>
 	/// GravityY when the driver binds a game state of its own: JumpCrouchDriver's Character.LowGravity (-5 m/s^2, its FloatAsset's Default; the
-	/// crouch jump's dive). Null: Character.GravityY (FaithDrivers.Gravity). JumpSwingAroundCornerDriver's SwingAroundGravityY is not read.
+	/// crouch jump's dive), JumpSwingAroundCornerDriver's Character.SwingAroundGravityY (-9). Null: Character.GravityY (FaithDrivers.Gravity).
 	/// </summary>
 	public float? GravityY;
 }
@@ -98,8 +98,20 @@ public sealed class FaithCoilSetting
 	public float Height, BlendInTicks, MaxFallingSpeed;
 }
 
+/// <summary>
+/// The UncontrolledSlideDriver (UncontrolledSlideDriveAsset, update 0x142f105a0, traced 2026-12-24): Gravity (m/s^2, along the slope whatever its
+/// angle), MaxSlideSpeed and MaxStrafeSpeed (m/s), InitialSpeedLoss (percent; 0 in the data and not applied here), DetectedExitRayLength
+/// (metres). Its RotationSpeed (1080) is not read by the update.
+/// </summary>
+public sealed class FaithSlipSetting
+{
+	public float Gravity, MaxSlideSpeed, MaxStrafeSpeed, InitialSpeedLoss, DetectedExitRayLength;
+}
+
 public static class FaithDrivers
 {
+	/// <summary>The uncontrolled slide's driver, and its end's walking driver (UncontrollableSlideEndDriver: WalkSetting.UncontrollableSlideEnd, no stick).</summary>
+	public static FaithSlipSetting Slip; public static FaithWalkSetting SlipEnd;
 	/// <summary>The coil (Ctrl held early in a jump): the Coil Node's driver.</summary>
 	public static FaithCoilSetting Coil;
 	public static FaithWalkSetting Walk, Sprint;
@@ -109,7 +121,15 @@ public static class FaithDrivers
 	public static FaithWalkSetting MeleeMiss, MeleeMissRunning;
 	public static readonly Dictionary<string, FaithFallSetting> Falls = new( StringComparer.OrdinalIgnoreCase );
 	/// <summary>Every walking driver by name: its WalkSetting, and whether it reads the stick (AccelerationMagnitude bound): the pairs' slave drivers.</summary>
-	public static readonly Dictionary<string, (FaithWalkSetting Setting, bool Stick)> WalkDrivers = new( StringComparer.OrdinalIgnoreCase );
+	public static readonly Dictionary<string, (FaithWalkSetting Setting, bool Stick, FaithWalkSetting Sprint)> WalkDrivers = new( StringComparer.OrdinalIgnoreCase );
+
+	/// <summary>The named walking driver a nameless one ("Tag Instance", a sequence's own) is the same as: its WalkSetting, SprintSetting and stick; else its own name.</summary>
+	public static string WalkingLike( AntPackage package, AntPackage.Item driver )
+	{
+		foreach ( var name in package.Names( "WalkingDriverAsset" ).ToList() )
+			if ( name != driver.String( "__name" ) && package.Find( "WalkingDriverAsset", name ) is { Valid: true } o && new[] { "WalkSetting", "SprintSetting", "AccelerationMagnitude" }.All( f => o.Guid( f ) == driver.Guid( f ) ) ) return name;
+		return driver.String( "__name" );
+	}
 	/// <summary>The Springboard Driver with her tweak (null until read).</summary>
 	public static FaithSpringboardSetting Springboard;
 	/// <summary>The wall-run drivers (WallrunDriverAsset: WallrunDriver, WallrunDriverLow, WallclimbDriver).</summary>
@@ -139,19 +159,25 @@ public static class FaithDrivers
 		}
 		Walk = Setting( "WalkSetting.Walk" ); Sprint = Setting( "WalkSetting.Sprint" );
 		Slide = Setting( "WalkSetting.Slide" ); LongSlide = Setting( "WalkSetting.UnlockSlide" ); Crouch = Setting( "WalkSetting.Crouch" );
+		SlipEnd = Setting( "WalkSetting.UncontrollableSlideEnd" );
+		var us = package.Find( "UncontrolledSlideDriveAsset", "UncontrolledSlideDriver" );
+		Slip = us.Valid ? new FaithSlipSetting { Gravity = us.Float( "Gravity" ), MaxSlideSpeed = us.Float( "MaxSlideSpeed" ), MaxStrafeSpeed = us.Float( "MaxStrafeSpeed" ), InitialSpeedLoss = us.Float( "InitialSpeedLoss" ), DetectedExitRayLength = us.Float( "DetectedExitRayLength" ) } : null;
 		MeleeMiss = Setting( "WalkSetting.MeleeMiss" ); MeleeMissRunning = Setting( "WalkSetting.MeleeMissRunning" );
 		WalkDrivers.Clear();
 		foreach ( var dn in package.Names( "WalkingDriverAsset" ).ToList() )
 		{
 			var wd = package.Find( "WalkingDriverAsset", dn );
-			if ( package.Find( wd.Guid( "WalkSetting" ) ) is { Valid: true } ws && Setting( ws.String( "__name" ) ) is { } st ) WalkDrivers[dn] = (st, wd.Guid( "AccelerationMagnitude" ) != default);
+			if ( package.Find( wd.Guid( "WalkSetting" ) ) is { Valid: true } ws && Setting( ws.String( "__name" ) ) is { } st )
+				WalkDrivers[dn] = (st, wd.Guid( "AccelerationMagnitude" ) != default, wd.Guid( "IsSprinting" ) != default && package.Find( wd.Guid( "SprintSetting" ) ) is { Valid: true } ss ? Setting( ss.String( "__name" ) ) : null);
 		}
 		if ( package.Find( "FloatAsset", "Character.GravityY" ) is { Valid: true } g ) Gravity = g.Float( "Default" );
 
 		Falls.Clear();
-		foreach ( var name in new[] { "JumpStillDriver", "JumpVerySlowDriver", "JumpSlowDriver", "JumpMediumDriver", "JumpFastDriver", "FallingDriver", "JumpCrouchDriver", "WallrunJumpDriver", "HangAndPipeJumpDriver", "WallclimbJump180Driver" } )
+		foreach ( var name in new[] { "JumpStillDriver", "JumpVerySlowDriver", "JumpSlowDriver", "JumpMediumDriver", "JumpFastDriver", "FallingDriver", "JumpCrouchDriver", "WallrunJumpDriver", "HangAndPipeJumpDriver", "WallclimbJump180Driver", "JumpSwingAroundCornerDriver", "BarJumpDriver", "BarTurnedJumpDriver", "SwingJumpDriver" } )
 		{
-			var d = package.Find( "FallingDriverAsset", name ); if ( !d.Valid ) continue;
+			var d = package.Find( "FallingDriverAsset", name );
+			if ( !d.Valid ) for ( d = package.Find( "SwingJumpDriverAsset", name ); d.Valid && d.TypeName != "FallingDriverAsset"; ) d = d.Base;   // its fields are its base's
+			if ( !d.Valid ) continue;
 			Falls[name] = new FaithFallSetting { Name = name, JumpHeight = d.Float( "JumpHeight" ), ForwardSpeed = d.Float( "ForwardSpeed" ), AssistDistance = d.Float( "AllowedJumpAssistDistance" ), AssistPenalty = d.Float( "JumpAssistPenalty" ), MaxFallingSpeed = d.Float( "MaxFallingSpeed" ), AirControlSpeed = d.Float( "AirControlSpeed" ), AirControlMaximumAngle = d.Float( "AirControlMaximumAngle" ) , UseLookDirAngleLimit = d.Float( "UseLookDirAngleLimit" ) };
 			if ( package.Find( d.Guid( "GravityY" ) ) is { Valid: true } gy && gy.String( "__name" ) is { } gyName && gyName != "Character.GravityY" ) Falls[name].GravityY = gy.Float( "Default" );
 		}
@@ -258,6 +284,12 @@ public sealed class FaithArc
 	/// TimeScale (0x142f4d790) and air control turns both (0x142f43fa0). A new arc after a hit drops it (0x142f46940).
 	/// </summary>
 	public FaithArc Ledge; public float ApexTime, TimeScale = 1;
+	/// <summary>
+	/// s&amp;box compat layer, not the game's: the horizontal speed (m/s) of the moving thing she left, which the whole arc goes along with, in
+	/// real time (the assist's slower clock is not its). Dir, Speed and air control stay hers against that thing.
+	/// </summary>
+	public Vector3 Carry;
+	Vector3 Carried( float t ) => Carry * (TimeScale > 1e-3f ? t / TimeScale : t);
 
 	/// <summary>
 	/// The assist at take-off (0x142f4a280): with a jump ledge within the driver's AllowedJumpAssistDistance of her (3D), or behind her
@@ -298,9 +330,9 @@ public sealed class FaithArc
 	/// <summary>Where the arc is at time t: falling speed held at MaxFallingSpeed once it gets there (0x142f49190).</summary>
 	public Vector3 At( float t )
 	{
-		var own = Own( t ); if ( Ledge is null ) return own;
+		var own = Own( t ); if ( Ledge is null ) return own + Carried( t );
 		float w = ApexTime > 1.5e-5f ? MathF.Min( t / ApexTime, 1 ) : 1;
-		return own + (Ledge.Own( t ) - own) * w;
+		return own + (Ledge.Own( t ) - own) * w + Carried( t );
 	}
 
 	Vector3 Own( float t )
@@ -318,7 +350,7 @@ public sealed class FaithArc
 	public void Steer( Vector3 stickDir, Vector3 here, float dt )
 	{
 		var flat = stickDir with { Y = 0 }; if ( flat.LengthSquared() <= 1.5e-5f ) return;
-		var gone = here - Start; gone.Y = 0; float dist = gone.Length(); if ( dist <= 1.5e-5f ) return;
+		var gone = here - Start - Carried( Time ); gone.Y = 0; float dist = gone.Length(); if ( dist <= 1.5e-5f ) return;
 		static float Yaw( Vector3 v ) => MathF.Atan2( v.Z, v.X );
 		static float Wrap( float a ) { while ( a > MathF.PI ) a -= MathF.Tau; while ( a < -MathF.PI ) a += MathF.Tau; return a; }
 		float want = Yaw( flat ), now = Yaw( Dir ), orig = Yaw( TakeOffDir ), max = dt * Setting.AirControlSpeed / dist;

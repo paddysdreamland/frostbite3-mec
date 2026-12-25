@@ -204,6 +204,8 @@ public abstract class GameMount : BaseGameMount
 	protected internal virtual FacePoses.Fitted FaceOn( string mesh, Skeleton skeleton ) => null;
 	/// <summary>A material parameter that gives each wearer its own copy of the material, to light it by itself (Catalyst: an Echo's DamageParam, the flash when it is struck); null for none.</summary>
 	protected internal virtual string OwnLightParameter => null;
+	/// <summary>Values the game's own code gives a shader and no material names, by their names in the shader; null: none.</summary>
+	protected internal virtual IReadOnlyDictionary<string, Vector4> CodeValues => null;
 	/// <summary>Which of the game's shaders are compiled together (FrostbiteShaders): per pack its shader assets, a "+" behind one for its second pass. The same every time, or nothing s&amp;box keeps of a pack counts the next time.</summary>
 	protected internal virtual IReadOnlyList<string[]> ShaderPackTable => Array.Empty<string[]>();
 	/// <summary>Values the game's own shaders read that are the same for a whole scene and change while it runs, by the name they are set with (SceneValues). New ones at the end.</summary>

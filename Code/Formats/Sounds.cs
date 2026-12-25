@@ -13,8 +13,10 @@ public sealed class SoundSamples
 }
 
 /// <summary>
-/// SoundWaveAssets: each has variations to pick from, and every variation is segments of EA's sound stream. All but a hundred
-/// of the game's 4,987 are in its simple ADPCM (codec 4); the others are told apart by null.
+/// SoundWaveAssets: each has variations to pick from, and every variation is segments of EA's sound stream. Of the game's 4,987, 4,910 are
+/// in its simple ADPCM (codec 4) and read here. 76 are in its MPEG layer 3 (codec 6: newscasts, speeches, the cutscenes' music and that of
+/// one mission), which <see cref="Layer3"/> decodes, all at once here or from any place on (<see cref="SoundReel"/>). The one that is left,
+/// Faith's fall to her death, is samples as they are (codec 2).
 /// </summary>
 public static class Sounds
 {
@@ -70,13 +72,27 @@ public static class Sounds
 		return pieces.parts.Count > 0 ? pieces : null;
 	}
 
+	/// <summary>One stream in EA's MPEG layer 3, version 2. Null for another codec.</summary>
+	public static Layer3 DecodeLayer3( byte[] d, int at )
+	{
+		uint U( int o ) => (uint)(d[o] << 24 | d[o + 1] << 16 | d[o + 2] << 8 | d[o + 3]); Layer3 sound = null;
+		while ( at + 4 <= d.Length )
+		{
+			int kind = d[at], size = (int)(U( at ) & 0xFFFFFF); if ( size < 4 || at + size > d.Length || kind == 0x45 ) break;
+			if ( kind == 0x48 ) { if ( sound is not null ) break; uint what = U( at + 4 ); int channels = (int)(what >> 18 & 63) + 1; if ( (what >> 24 & 15) != 6 || channels > 2 ) return null; sound = new( (int)(what & 0x3FFFF), channels ) { Total = (int)(U( at + 8 ) & 0x1FFFFFFF) }; }
+			else if ( kind == 0x44 ) sound?.AddNew( d, at + 8, at + size );
+			at += size;
+		}
+		return sound;
+	}
+
 	const int FrameBytes = 76, FrameSamples = 128;
 
 	/// <summary>One stream: blocks of a kind and a size; 'H' says what it is, 'D' holds sound, 'E' ends it. Big-endian. Null for another codec.</summary>
 	public static SoundSamples Decode( byte[] d, int at )
 	{
 		uint U( int o ) => (uint)(d[o] << 24 | d[o + 1] << 16 | d[o + 2] << 8 | d[o + 3]);
-		SoundSamples sound = null; int written = 0;
+		SoundSamples sound = null; int written = 0, codec = 4;
 		while ( at + 4 <= d.Length )
 		{
 			int kind = d[at], size = (int)(U( at ) & 0xFFFFFF);
@@ -85,12 +101,13 @@ public static class Sounds
 			{
 				if ( sound is not null ) break;             // the next one
 				uint what = U( at + 4 ), length = U( at + 8 );
-				if ( (what >> 24 & 15) != 4 ) return null;
+				codec = (int)(what >> 24 & 15); if ( codec == 6 ) return DecodeLayer3( d, at )?.Samples(); if ( codec is not (2 or 4) ) return null;
 				sound = new() { Channels = (int)(what >> 18 & 63) + 1, Rate = (int)(what & 0x3FFFF) }; sound.Data = new short[(length & 0x1FFFFFFF) * sound.Channels];
 			}
 			else if ( kind == 0x44 && sound is not null )
 			{
-				int samples = (int)U( at + 4 );
+				int samples = (int)U( at + 4 ); if ( codec == 2 ) for ( int i = written * sound.Channels, o = at + 8; i < (written + samples) * sound.Channels && i < sound.Data.Length && o + 2 <= at + size; i++, o += 2 ) sound.Data[i] = (short)(d[o] << 8 | d[o + 1]);
+				else
 				for ( int frame = 0; frame * FrameSamples < samples; frame++ )
 					for ( int c = 0; c < sound.Channels; c++ )
 					{
@@ -183,6 +200,9 @@ public sealed class SoundPieces
 		if ( !Has( take, segment ) || !fs.Chunks.TryGetValue( parts[take].Chunk, out var entry ) ) return null;
 		return Sounds.Decode( fs.Read( entry ), parts[take].Offsets[segment] );
 	}
+	/// <summary>A take in EA's MPEG layer 3, its first segment (none has more), not decoded yet. Null when it is in another codec.</summary>
+	public Layer3 ReadLayer3( int take ) => Has( take, 0 ) && fs.Chunks.TryGetValue( parts[take].Chunk, out var entry ) ? Sounds.DecodeLayer3( fs.Read( entry ), parts[take].Offsets[0] ) : null;
+
 	/// <summary>The takes played last, the latest at the end, and where a sequence goes on.</summary>
 	internal readonly List<int> played = new(); internal int next;
 
@@ -193,6 +213,51 @@ public sealed class SoundPieces
 		if ( all.Count <= 1 ) return all.FirstOrDefault();
 		return new() { Rate = all[0].Rate, Channels = all[0].Channels, Data = all.Where( p => p.Rate == all[0].Rate && p.Channels == all[0].Channels ).SelectMany( p => p.Data ).ToArray() };
 	}
+}
+
+/// <summary>
+/// A recording heard from any place on, its channels as one: all of it in memory, or, in MPEG layer 3 (newscasts of four minutes and more),
+/// only the second being heard and the next, each decoded on another thread. Read on one thread.
+/// </summary>
+public sealed class SoundReel
+{
+	readonly SoundSamples whole; readonly Layer3 parts; readonly Func<Func<SoundSamples>, System.Threading.Tasks.Task<SoundSamples>> run;
+	System.Threading.Tasks.Task<SoundSamples> coming; long comes = -1, has = -1; short[] second;
+	public int Rate => parts?.Rate ?? whole.Rate;
+	int Channels => parts?.Channels ?? whole.Channels;
+	public long Length => parts?.Length ?? whole.Data.Length / whole.Channels;
+
+	SoundReel( SoundSamples whole, Layer3 parts, Func<Func<SoundSamples>, System.Threading.Tasks.Task<SoundSamples>> run ) => (this.whole, this.parts, this.run) = (whole, parts, run);
+
+	/// <summary>A wave's first take. Null when it cannot be read.</summary>
+	/// <param name="run">starts a job on another thread</param>
+	public static SoundReel Open( FrostbiteFileSystem fs, string wave, Func<Func<SoundSamples>, System.Threading.Tasks.Task<SoundSamples>> run )
+	{
+		if ( Sounds.Open( fs, wave ) is not { } takes ) return null; if ( takes.ReadLayer3( 0 ) is { Length: > 0, Rate: > 0 } parts ) return new( null, parts, run );
+		return takes.Read( 0 ) is { Data.Length: > 0, Rate: > 0 } whole ? new( whole, null, run ) : null;
+	}
+
+	/// <summary>The samples from one on, nothing before the first and after the last. How many there are already: fewer than asked for while the rest is decoded.</summary>
+	/// <param name="round">where it starts over, which the next second is made ready for</param>
+	public int Read( long from, Span<float> to, long round )
+	{
+		for ( int i = 0; i < to.Length; i++ )
+		{
+			long at = from + i; if ( at < 0 || at >= Length ) { to[i] = 0; continue; } short[] data = whole?.Data;
+			if ( parts is not null ) { long n = at / Rate; if ( n != has && !Take( n, round ) ) return i; data = second; at -= n * Rate; }
+			float x = 0; for ( int c = 0; c < Channels; c++ ) x += data[at * Channels + c]; to[i] = x / Channels;
+		}
+		return to.Length;
+	}
+
+	bool Take( long n, long round )
+	{
+		if ( coming is { IsCompleted: false } ) return false;
+		if ( comes != n || coming is null ) { Ask( n ); return false; }
+		second = coming.IsCompletedSuccessfully && coming.Result is { } made ? made.Data : new short[Rate * Channels]; has = n; Ask( (n + 1) * Rate < Math.Min( round, Length ) ? n + 1 : 0 ); return true;
+	}
+
+	void Ask( long n ) { comes = n; coming = run( () => { var part = new SoundSamples { Rate = Rate, Channels = Channels, Data = new short[Rate * Channels] }; parts.Read( n * Rate, part.Data ); return part; } ); }
 }
 
 /// <summary>

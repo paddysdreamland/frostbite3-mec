@@ -15,8 +15,22 @@ using System.Numerics;
 public sealed class AntPair
 {
 	public string Name; public string Key => Name.Replace( '.', '_' );
-	/// <summary>AlignmentStartTime / EndTime / MaxDuration: the slave is brought onto its place between them (0x142d04e00).</summary>
-	public float AlignStart, AlignEnd, AlignMax;
+	/// <summary>
+	/// AlignmentStartTime / EndTime / MaxDuration / MinDuration. The controller (0x142d03bf0, its driver's times set by 0x142d03ba0, read
+	/// 2026-12-25): from the tick the slave joins it is brought onto its place against the master until AlignmentStartTime (<see cref="AlignedBy"/>),
+	/// then held there until AlignmentEndTime. Before that date the mount took the two for the beginning and the end of the bringing.
+	/// </summary>
+	public float AlignStart, AlignEnd, AlignMax, AlignMin;
+	/// <summary>The alignment driver's LockingMode: 0 the slave is let go once it is on its place, else it is held there until AlignmentEndTime (1 as it was then, 3 again and again; 0x142d03bf0).</summary>
+	public int Locking;
+	/// <summary>The tick it is on its place at, for the tick it joined at: AlignmentStartTime, no sooner than MinDuration after it and no later than MaxDuration.</summary>
+	public float AlignedBy( float joined )
+	{
+		float by = MathF.Max( joined, AlignStart ); if ( by - joined < AlignMin ) return MathF.Min( joined + AlignMin, AlignEnd );
+		return by - joined > AlignMax ? joined + AlignMax : by;
+	}
+	/// <summary>The tick the slave is let go at, for the tick it joined at.</summary>
+	public float HeldUntil( float joined ) => Locking == 0 ? AlignedBy( joined ) : AlignEnd;
 	/// <summary>The master's TicksToTargetIn window (Disarm.TicksToTargetTuner: 30 ticks to target is its start, 10 its end); -1 none.</summary>
 	public float InFrom = -1, InTo = -1;
 	/// <summary>The master's ComboIn window: where a chained hit comes in (MeleeComboTuner has no signal: its start); -1 none.</summary>
@@ -32,28 +46,26 @@ public sealed class AntPair
 	/// trajectory's yaw + 90, degrees) and the facing of the first frame of the clip that plays then (what the pose is drawn against).
 	/// </summary>
 	public (float X, float Y, float Z, float Facing, float Base)[] SlavePath;
-	/// <summary>The master's trajectory at AlignEnd in the same space: where the slave's place is taken from.</summary>
-	public float MasterX, MasterY, MasterZ, MasterFacing;
+	/// <summary>The master's way through it in the same space: where the pair lies in the world is taken from its place there now.</summary>
+	public (float X, float Y, float Z, float Facing, float Base)[] MasterPath;
 
 	/// <summary>The tick it is entered at, for so many ticks to target (signal 30 -> the window's start, 10 -> its end, clamped).</summary>
 	public float Entry( float ticksToTarget ) => InFrom < 0 ? 0 : InFrom + (InTo - InFrom) * Math.Clamp( (30 - ticksToTarget) / (30 - 10), 0, 1 );
 
-	public static AntPair Read( AntPackage p, AntPackage.Item ci, Func<string, string, AntClip> clips )
+	/// <param name="rig">what the master is: "Enemy", or "PropsCommon" for a door</param>
+	public static AntPair Read( AntPackage p, AntPackage.Item ci, Func<string, string, AntClip> clips, string rig = "Enemy" )
 	{
 		if ( !ci.Valid || ci.TypeName != "CharacterInteractionControllerAsset" ) return null;
 		var master = p.Find( ci.Guid( "MasterControllerAsset" ) ); var slaves = ci.Guids( "SlaveControllerAsset" ); if ( !master.Valid || slaves.Length != 1 ) return null; var slave = p.Find( slaves[0] );
-		var pair = new AntPair { Name = ci.String( "__name" ), AlignStart = ci.Number( "AlignmentStartTime" ), AlignEnd = ci.Number( "AlignmentEndTime" ), AlignMax = ci.Number( "AlignmentMaxDuration" ), MasterLength = master.Float( "Length" ), SlaveLength = slave.Float( "Length" ) };
+		var pair = new AntPair { Name = ci.String( "__name" ), AlignStart = ci.Number( "AlignmentStartTime" ), AlignEnd = ci.Number( "AlignmentEndTime" ), AlignMax = ci.Number( "AlignmentMaxDuration" ), AlignMin = ci.Number( "AlignmentMinDuration" ), Locking = p.Find( ci.Guid( "AlignmentDriver" ) ).Int( "LockingMode" ), MasterLength = master.Float( "Length" ), SlaveLength = slave.Float( "Length" ) };
 		foreach ( var t in AntSequences.TagsOf( p, master ) )
 		{
 			if ( t.Type == "BranchInWindowTag" && t.Branch == "TicksToTargetIn" ) (pair.InFrom, pair.InTo) = (t.At, t.At + t.Lasts);
 			else if ( t.Type == "BranchInWindowTag" && t.Branch == "ComboIn" ) (pair.ComboInFrom, pair.ComboInTo) = (t.At, t.At + t.Lasts);
 			else if ( t.Type.EndsWith( "BranchOutPointTag" ) && t.Branch != "" ) pair.MasterOut.Add( (t.Branch, t.At, t.At + t.Lasts) );
 		}
-		var m = AntSequences.TrajectoryAt( AntSequences.ActorCuts( p, master, pair.Key + "_Master" ), pair.AlignEnd, n => clips( n, "Enemy" ) );
-		var s = AntSequences.TrajectoryAt( AntSequences.ActorCuts( p, slave, pair.Key + "_Slave" ), pair.AlignEnd, n => clips( n, "Faith" ) );
-		var slaveCuts = AntSequences.ActorCuts( p, slave, pair.Key + "_Slave" ); int n = Math.Max( 2, (int)MathF.Ceiling( pair.SlaveLength ) + 1 ); pair.SlavePath = new (float, float, float, float, float)[n];
-		for ( int t = 0; t < n; t++ ) if ( AntSequences.TrajectoryAt( slaveCuts, t, c => clips( c, "Faith" ) ) is { } at ) pair.SlavePath[t] = (at.Position.X, at.Position.Y, at.Position.Z, at.Yaw + 90, at.BaseYaw + 90);
-		if ( m is { } mm ) (pair.MasterX, pair.MasterY, pair.MasterZ, pair.MasterFacing) = (mm.Position.X, mm.Position.Y, mm.Position.Z, mm.Yaw + 90);
+		var m = Way( p, master, pair.Key + "_Master", n => clips( n, rig ), pair.AlignEnd, out pair.MasterPath );
+		var s = Way( p, slave, pair.Key + "_Slave", n => clips( n, "Faith" ), pair.AlignEnd, out pair.SlavePath );
 		if ( m is { } a && s is { } b )
 		{
 			float face = (a.Yaw + 90) * MathF.PI / 180; var d = b.Position - a.Position;
@@ -61,6 +73,32 @@ public sealed class AntPair
 			float turn = b.Yaw - a.Yaw; while ( turn > 180 ) turn -= 360; while ( turn < -180 ) turn += 360; pair.RelYaw = turn;
 		}
 		return pair;
+	}
+
+	/// <summary>
+	/// An actor's way through its sequence, a tick at a time, in the space the pair was made in, and where it is at <paramref name="tick"/>
+	/// (s&amp;box metres, the trajectory's yaw). Its own TrajectoryState says it, a place and a turn for every tick from TrajStartTick to
+	/// TrajEndTick; past those its clips' motion goes on from there. The clips' own places are no measure: many were made about another spot
+	/// (the door's kick has her at the hinge, 57 of the 160 takedowns' halves lie up to 2.7 m or half a turn off; read 2026-12-25).
+	/// </summary>
+	static (Vector3 Position, float Yaw)? Way( AntPackage p, AntPackage.Item actor, string name, Func<string, AntClip> clips, float tick, out (float X, float Y, float Z, float Facing, float Base)[] way )
+	{
+		var cuts = AntSequences.ActorCuts( p, actor, name ); int n = Math.Max( 2, (int)MathF.Ceiling( actor.Float( "Length" ) ) + 1 ); way = new (float, float, float, float, float)[n];
+		var own = new (Vector3 Position, float Yaw, float BaseYaw)?[n]; for ( int t = 0; t < n; t++ ) own[t] = AntSequences.TrajectoryAt( cuts, t, clips );
+		var made = actor.Ref( "TrajectoryState" ); float[] x = made.Valid ? made.Floats( "TrajX" ) : [], y = made.Valid ? made.Floats( "TrajY" ) : [], z = made.Valid ? made.Floats( "TrajZ" ) : [], turn = made.Valid ? made.Floats( "TrajAngles" ) : [];
+		int first = made.Valid ? made.Int( "TrajStartTick" ) : 0, count = Math.Min( Math.Min( x.Length, y.Length ), Math.Min( z.Length, turn.Length ) ); bool any = false;
+		for ( int t = 0; t < n; t++ )
+		{
+			if ( count == 0 ) { if ( own[t] is { } o ) { way[t] = (o.Position.X, o.Position.Y, o.Position.Z, o.Yaw + 90, o.BaseYaw + 90); any = true; } continue; }
+			int k = Math.Clamp( t - first, 0, count - 1 ), at = Math.Min( k + first, n - 1 ); float yaw = turn[k] * 180 / MathF.PI; var place = new Vector3( z[k], x[k], y[k] ); any = true;
+			if ( at != t && own[t] is { } now && own[at] is { } then )
+			{
+				float by = (yaw - then.Yaw) * MathF.PI / 180; var d = now.Position - then.Position;
+				place += new Vector3( d.X * MathF.Cos( by ) - d.Y * MathF.Sin( by ), d.X * MathF.Sin( by ) + d.Y * MathF.Cos( by ), d.Z ); yaw += now.Yaw - then.Yaw;
+			}
+			way[t] = (place.X, place.Y, place.Z, yaw + 90, yaw + 90 + (own[t] is { } q ? q.BaseYaw - q.Yaw : 0));
+		}
+		if ( !any ) return null; var e = way[Math.Clamp( (int)MathF.Round( tick ), 0, n - 1 )]; return (new Vector3( e.X, e.Y, e.Z ), e.Facing - 90);
 	}
 }
 

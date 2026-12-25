@@ -72,7 +72,7 @@ public sealed partial class CatalystFaithMode
 		float movingAngle = flatV.Length > 1e-3f ? MathF.Atan2( Vector3.Dot( flatV, face.Right ), Vector3.Dot( flatV, face.Forward ) ) : 0;
 		string pick = t.PickGame( n => n switch
 		{
-			"MovementSystem.LedgeDistance" => b.Distance, "Character.FallingSpeed" => v.z / Metre, "Character.MovingAngle" => movingAngle,
+			"MovementSystem.LedgeDistance" => b.Distance, "Character.FallingSpeed" => v.z, "Character.MovingAngle" => movingAngle,
 			"MovementSystem.LedgeHeight" => b.Height, "MovementSystem.Obstable.BehindHeight" => b.BehindHeight, "MovementSystem.CurrentMove" => currentMove,
 			"MovementSystem.Obstacle.Type" => obstacle.Type, "MovementSystem.Hang.Entry.Pitch" => pitch, "FaithJumpTime" => sinceJump,
 			"JumpDistanceXZ" => new Vector2( here.x - jumpStart.x, here.y - jumpStart.y ).Length / Metre, "JumpDistanceY" => (here.z - jumpStart.z) / Metre, _ => 0,
@@ -80,6 +80,7 @@ public sealed partial class CatalystFaithMode
 		if ( FaithPoses.Sequence( pick ) is not { } q ) { hangNote = $"no row ({pick ?? "none"})"; return false; }
 		hang = Hangs.Into; hangSeq = q; hangTick = 0; hangBehind = b; hangSwitching = false; hangBack = false; hangPhase = 0;
 		hangFree = moveHangFree; hangFreeFloat = hangFree ? 1 : 0;
+		LayerHolds( Holding.Ledge, obstacle.Thing, obstacle.Shape );
 		hangL = b.Top; hangN = obstacle.Normal.WithZ( 0 ).Normal; hangYaw0 = Controller.EyeAngles.yaw; hangYaw = YawOf( -hangN );
 		hangJ0 = here + Rotation.FromYaw( hangYaw0 ) * ConnectModel( q, 0 );
 		arc = null; meant = null; airSeq = null; falls = false; landPrepare = 0; airborne = true; wall = null; vault = null;
@@ -154,6 +155,8 @@ public sealed partial class CatalystFaithMode
 		// a pipe ahead (the node's fourth way, any time; Query.FindHangSplineForward: CatalystFaith.Rails.cs)
 		if ( RailAhead( here, Vector3.Zero, "hang", ladders: false, hangQuery: true ) is { } onPipe ) return onPipe;
 		// (the jump off, the drops, the climbs, corners and shimmies: all with !Hang.QuickTurn.IsActive; the heave up without)
+		// Space with a bar ahead of her look (not a mere beam): onto it (CatalystFaith.Bars.cs)
+		if ( JumpPressed && !held.Duck && IntoBar( here, Vector3.Zero, dt, "hang", true, false, hanging: true, hangs: true ) is { } onBar ) return onBar;
 		if ( JumpPressed && !lookForward && hangTick > 0 && !hangQt ) return HangJump( here, dt, lookBack );
 		if ( inWindow && !hangQt && (DuckPressed || (back && !climb.CanHang && FloorBelow( here ) < 4)) ) return Drop( here, dt );
 		// a ladder ahead (the node's last way, any time)
@@ -289,7 +292,7 @@ public sealed partial class CatalystFaithMode
 		// the free-climb query (0x142f0c1e0 -> 0x142f12190, radius 0.3; its centre here the ledge point the clip's way reached: INFERRED)
 		if ( SplineLedge( moved, 0.3f, origin, here ) is { } sl ) o = sl;
 		bool found = false, canHang = true;
-		if ( o.Type == ObstacleLedge && (o.Spline || LedgeTop( ref o, origin, o.GapLo, o.GapHi, out canHang, out _ )) && canHang )
+		if ( o.Type == ObstacleLedge && (o.Spline || LedgeTop( ref o, origin, o.GapLo, o.GapHi, out canHang, out _ )) && canHang && (PamMovementExclusionEntity.At( Scene, o.Position ) & PamMovementExclusionEntity.Hang) == 0 )   // nor in a volume that forbids it (0x142f0c1e0)
 		{
 			// along the ledge she stays where the clip's way took her (INFERRED: the FollowLedge driver's own placement along the ledge is not
 			// read; the analysis now gives the two columns' midpoint, 0x142f12e10)
@@ -299,7 +302,7 @@ public sealed partial class CatalystFaithMode
 				nn = nn.Normal; var side = Rotation.FromYaw( YawOf( -nn ) ).Left; float along = Vector3.Dot( moved - o.Position, side );
 				// a free-climb line: its point is held 0.32 m from the line's end, so there she stops (blocked: INFERRED - the game's flag for it not traced)
 				if ( o.Spline && MathF.Abs( along ) > 0.05f * Metre ) found = false;
-				else { var top = o.Spline ? o.Position : o.Position + side * along; hangL = top + nn * 0.02f * Metre; hangN = nn; hangYawShown = YawOf( -nn ); found = true; }
+				else { var top = o.Spline ? o.Position : o.Position + side * along; hangL = top + nn * 0.02f * Metre; hangN = nn; hangYawShown = YawOf( -nn ); found = true; LayerHolds( Holding.Ledge, o.Thing, o.Shape ); }
 			}
 		}
 		shimmyBlocked = !found; shimmyNote = found ? "follow" : "blocked";
@@ -360,7 +363,7 @@ public sealed partial class CatalystFaithMode
 		string pick = t?.PickGame( n => n switch { "ClimbSystem.Obstable.BehindHeight" => hangBehind.BehindHeight, "ClimbSystem.HangFree" => hangFree ? 1 : 0, _ => 0 } );
 		if ( FaithPoses.Sequence( pick ) is not { Vault: { } } q ) { hangNote = $"no heave ({pick ?? "none"})"; return Vector3.Zero; }
 		var yaw = hangYawShown; hang = Hangs.None; hangSeq = null;
-		vault = q; vaultTick = 0; vaultYaw = yaw; vaultHeave = true; vaultL = hangL; vaultE = q.VaultEnd?.EndsWith( "Min" ) == true ? hangBehind.Min : hangBehind.Max;
+		vault = q; vaultTick = 0; vaultYaw = yaw; vaultHeave = true; LayerOverLedge(); vaultL = hangL; vaultE = q.VaultEnd?.EndsWith( "Min" ) == true ? hangBehind.Min : hangBehind.Max;
 		vaultJ0 = here + Rotation.FromYaw( yaw ) * ConnectModel( q, 0 ); vaultB = here; vaultPre = 1; vaultPost = 1; vaultPostSet = true; vaultEndSpeed = 0;
 		Change( 10 ); shows = Shows.Vault; vaultNote = q.Name; hangNote = q.Name;
 		return VaultStep( here, dt );

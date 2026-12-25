@@ -128,7 +128,7 @@ public sealed partial class CatalystFaithMode
 			master = m; hang = Hangs.PastObstacle;
 		}
 		climbMaster = master; hangSeq = master; hangTick = 0; climbW = 0; climbMoved = false; shimmyLeft = left; cornerRate = 1; cornerYawWas = YawOf( -hangN.WithZ( 0 ).Normal );
-		climbFromL = hangL; climbFromN = hangN; climbToL = climb.Position; climbToN = climb.Normal.WithZ( 0 ).Normal; climbToFree = climb.HangFree;
+		climbFromL = hangL; climbFromN = hangN; climbToL = climb.Position; climbToN = climb.Normal.WithZ( 0 ).Normal; climbToFree = climb.HangFree; LayerHolds( Holding.NextLedge, climb.Thing, climb.Shape );
 		shimmyBlocked = false;   // "Reset ClimbSystem.IsBlocked"
 		Change( 10 ); hangNote = $"{hang} {master.Name}";
 		return true;
@@ -164,7 +164,7 @@ public sealed partial class CatalystFaithMode
 		// the look left behind the idle reached the other way)
 		if ( climbMaster.Steering.Any( w => hangTick >= w.From && hangTick <= w.To && w.What is "0" or "2" or "3" or "4" ) ) LookFollows( cornerYawWas, yaw );
 		cornerYawWas = yaw;
-		if ( climbW >= 1 && !climbMoved ) { hangL = climbToL; hangN = climbToN; hangFree = climbToFree; climbMoved = true; }
+		if ( climbW >= 1 && !climbMoved ) { hangL = climbToL; hangN = climbToN; hangFree = climbToFree; climbMoved = true; LayerReached(); }
 		// Connect of what plays
 		var connect = Vector3.Zero; float sum = 0; float shown = Shown( hangTick );
 		if ( hang == Hangs.CornerIn ) foreach ( var (s, t, iw) in ClimbItems() ) { connect += ConnectModel( s, t ) * iw; sum += iw; }
@@ -175,7 +175,7 @@ public sealed partial class CatalystFaithMode
 		bool atEnd = hangTick >= climbMaster.Ticks || climbMaster.Open( "EndBranch", hangTick );
 		if ( atEnd )
 		{
-			if ( !climbMoved ) { hangL = climbToL; hangN = climbToN; hangFree = climbToFree; climbMoved = true; }
+			if ( !climbMoved ) { hangL = climbToL; hangN = climbToN; hangFree = climbToFree; climbMoved = true; LayerReached(); }
 			bool held1 = shimmyLeft ? stickLeft : stickRight;
 			if ( held1 && BeginShimmy( shimmyLeft ) ) return placed;
 			ClimbToIdle( placed );

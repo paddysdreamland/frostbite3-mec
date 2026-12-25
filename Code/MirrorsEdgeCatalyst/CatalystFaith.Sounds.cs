@@ -34,7 +34,7 @@ public sealed partial class CatalystFaithMode
 	sealed class Live
 	{
 		public LogicGraph.Node Node; public SoundGraph Patch; public SoundGraphVoice Voice; public SoundStream[] Streams; public SoundHandle[] Handles;
-		public short[][] Made; public int Count; public Vector3 At; public float Quiet, Volume, Below; public readonly List<uint> Told = new(); public bool Ending, Started;
+		public short[][] Made; public int Count; public Vector3 At; public float Quiet, Volume, Below; public readonly List<uint> Told = new(); public bool Ending, Started, Stopped, Again;
 		/// <summary>For the tests: every event this voice was told, in order (at most 64).</summary>
 		public readonly List<uint> Heard = new();
 	}
@@ -42,7 +42,9 @@ public sealed partial class CatalystFaithMode
 	LogicGraph sounds; bool soundsTried; Dictionary<int, FaithImpact> impacts; SoundShelf soundShelf; readonly Random soundRandom = new();
 	readonly Dictionary<LogicGraph.Node, Live> live = new(); Task soundJob;
 	int soundMove = -1; FaithSequence markSeq; float markTick; readonly (bool Down, float Since)[] stepFeet = { (true, 0), (true, 0) };
-	SysM impactAt = SysM.Identity; float lastMaterial; float bodyYawWas = float.NaN, angularSpeed, verticalSpeed, heightWas = float.NaN;
+	/// <summary>What each PamMovementImpactSound entity (hands, feet, doors: one each) last gave out, by its fields into the prefab: where it hit, and on what.</summary>
+	readonly Dictionary<int, SysM> impactAt = new(); readonly Dictionary<int, float> impactOn = new();
+	float bodyYawWas = float.NaN, angularSpeed, verticalSpeed, heightWas = float.NaN;
 	FrostbiteOneShots.Shot speaking; LogicGraph.Node speakingFor; float voPeak, voMix;
 	static readonly int Trajectory = -1332206377, HeadTransform = Hash( "HeadTransform" ), LeftHandId = Hash( "LeftHand" ), RightHandId = Hash( "RightHand" ),
 		HealthNormalized = Hash( "HealthNormalized" ), TransformField = Hash( "Transform" ), HitTransformField = Hash( "HitTransform" ), ImpactMaterial = -714739424;
@@ -119,7 +121,8 @@ public sealed partial class CatalystFaithMode
 		return name switch
 		{
 			"Character.MovingSpeedXZ" => flat,
-			"Character.FallingSpeed" => airborne ? v.z : 0f,
+			// on a ladder or pipe too: its slide-down patches ask for it (< 0, < 0.2); there the step's own, which stands still when she does
+			"Character.FallingSpeed" => shows == Shows.Rail ? velocity.z : airborne ? v.z : 0f,
 			"Character.AngularSpeed" => angularSpeed,
 			"MovementSystem.HasFloor" => !airborne,
 			"Character.Falling" => airborne && v.z < 0,
@@ -135,7 +138,8 @@ public sealed partial class CatalystFaithMode
 			"MovementSystem.HangFree" => hangFree,
 			"Character.AgainstWallMode" => 0,
 			"Character.AgainstWallMode_None" => true,
-			"SplineSystem.Active.Type" => 0,
+			// 0 none, 1 pipe, 2 zipline, 3 bar, 4 ladder: which hands and feet sound, the landings on them, the slides down (0 until 2026-12-25)
+			"SplineSystem.Active.Type" => shows == Shows.Rail && railLine is not null ? railLine.Pipe ? 1 : 4 : shows == Shows.Bar ? 3 : shows == Shows.Zip ? 2 : 0,
 			"Magrope.Closest.Type" => 0,
 			"Magrope.Closest.Position" => SysV.Zero,
 			"Character.TrajectoryPosition" => Gm( WorldPosition ),
@@ -162,7 +166,7 @@ public sealed partial class CatalystFaithMode
 		if ( field == LeftHandId ) return BoneWorld( "LeftHand" ) is { } l ? Gf( l ) : null;
 		if ( field == RightHandId ) return BoneWorld( "RightHand" ) is { } r ? Gf( r ) : null;
 		if ( field == HealthNormalized ) return 1f;
-		if ( impacts is not null ) foreach ( var i in impacts.Values ) { if ( field == i.HitField ) return impactAt; if ( field == i.MaterialField ) return lastMaterial; }
+		if ( impacts is not null ) foreach ( var i in impacts.Values ) { if ( field == i.HitField ) return impactAt.GetValueOrDefault( field, SysM.Identity ); if ( field == i.MaterialField ) return impactOn.GetValueOrDefault( field ); }
 		return null;
 	}
 
@@ -173,7 +177,9 @@ public sealed partial class CatalystFaithMode
 		var a = MeshSetModelLoader.ToSbox( from ) * Metre; var b = MeshSetModelLoader.ToSbox( to ) * Metre;
 		var tr = Scene.Trace.Ray( a, b ).IgnoreGameObjectHierarchy( GameObject.Root ).WithoutTags( "trigger", "npc", "player", "ragdoll", "debris", CatalystLevel.Invisible ).Run();
 		if ( !tr.Hit ) return null;
-		return new LogicGraph.RayHit( tr.Distance / Metre, SurfaceLoader.Number( tr.Surface ), Gm( tr.HitPosition ), Gd( tr.Normal ) );
+		// two numbers: the physics material (how much it throws back) and its sound material (until 2026-12-25 the second was looked up as if it were
+		// the first: concrete, 61, came out as carpet, whose slide is me_zipline_03)
+		return new LogicGraph.RayHit( tr.Distance / Metre, SurfaceLoader.Material( tr.Surface ), Gm( tr.HitPosition ), Gd( tr.Normal ), SurfaceLoader.Number( tr.Surface ) );
 	}
 
 	/// <summary>The last impact: which bone, where its ray hit and the material (for the test course's record).</summary>
@@ -215,9 +221,10 @@ public sealed partial class CatalystFaithMode
 		// the game (0x143924ce0 -> 0x1439ae870): the bone's nearest physics contact, and a ray from the impact point to 1 cm past it gives the
 		// surface (else DefaultSoundMaterialId). A hand's contact: on a vault or heave where its handplant probe puts it on the ledge, while
 		// hanging its plant's contact (the mount runs the hands' plants only while hanging; ours: the probe asked at the impact itself)
+		if ( i.Bone is not null && (i.Bone.Contains( "Foot" ) || i.Bone.Contains( "Hand" )) && shows == Shows.Rail && railLine is not null ) { var ahead = -railLine.Normal; from = at - ahead * 0.3f * Metre; to = at + ahead * 0.5f * Metre; }
 		contactKind = ""; if ( HandContact( i.Bone, at ) is { } hc ) { from = at; to = G2W( hc.Point - hc.Normal * 0.01f ); }
 		var tr = Scene.Trace.Ray( from, to ).IgnoreGameObjectHierarchy( GameObject.Root ).WithoutTags( "trigger", "npc", "player", "ragdoll", "debris", CatalystLevel.Invisible ).Run();
-		lastMaterial = tr.Hit ? SurfaceLoader.Number( tr.Surface ) : 0; impactNote = $"{i.Bone}{contactKind} {(tr.Hit ? $"z {tr.HitPosition.z / Metre:0.00} on {lastMaterial}" : "nothing")}"; impactAt = Gf( new Transform( tr.Hit ? tr.HitPosition : at, bone.Rotation ) );
+		float lastMaterial = tr.Hit ? SurfaceLoader.Number( tr.Surface ) : 0; impactOn[i.MaterialField] = lastMaterial; impactNote = $"{i.Bone}{contactKind} {(tr.Hit ? $"z {tr.HitPosition.z / Metre:0.00} on {lastMaterial}" : "nothing")}"; impactAt[i.HitField] = Gf( new Transform( tr.Hit ? tr.HitPosition : at, bone.Rotation ) );
 		if ( SoundsLog ) Log.Info( $"Faith sounds: impact {id} ({i.Bone}) material {lastMaterial} -> event {i.Send}" );
 		sounds.Send( i.Send );
 	}
@@ -225,8 +232,34 @@ public sealed partial class CatalystFaithMode
 	/// <summary>The sequence she plays now and its tick, for its marks.</summary>
 	(FaithSequence Seq, float Tick) Playing() => shows switch
 	{
-		Shows.Sequence => (seq, seqTick), Shows.Dash => (dashSeq, dashTick), Shows.Vault => (vault, vaultTick), Shows.Wall => (wallSeq, wallTick), Shows.Hang => (hangSeq, hangTick), Shows.Air => (airSeq, airTick), Shows.Rail => (railSeq, railTick), _ => (null, 0),
+		Shows.Sequence => (seq, seqTick), Shows.Dash => (dashSeq, dashTick), Shows.Vault => (vault, vaultTick), Shows.Wall => (wallSeq, wallTick), Shows.Hang => (hangSeq, hangTick), Shows.Air => (airSeq ?? fallSeq, airTick), Shows.Zip => (zipSeq, zipTick), Shows.Rail => (railSeq, railTick), Shows.Corner => (around, aroundTick),
+		// the uncontrolled slide: its start and end by themselves, the blend space by its master, over and over
+		Shows.Slip => slip == Slips.Slide && FaithPoses.Line( FaithPoses.SlipLines[0] )?.Master is { } sm && FaithPoses.Sequence( sm ) is { } sq ? (sq, slipTick % MathF.Max( sq.Ticks, 1 )) : (slipSeq, slipTick),
+		Shows.Bar => BarPlaying(),
+		_ => (null, 0),
 	};
+
+	/// <summary>
+	/// Whose marks sound now: besides what Playing knows the slide (its start, then its end over and over), the ways into and out of the crouch, and
+	/// the crouch walk, whose blend space takes the tags of its master alone (UseMasterControllerForTags: CrouchFwdSeq, a hand every half cycle,
+	/// whichever way she goes). None of these had sounded until 2026-12-25.
+	/// </summary>
+	(FaithSequence Seq, float Tick) Marking()
+	{
+		bool walks = held.Move.Length > 0.01f;
+		switch ( shows )
+		{
+			case Shows.Slide:
+				var start = FaithPoses.Sequence( "CrouchSlideSeq" ); if ( start is not null && slideTick < start.Ticks ) return (start, slideTick);
+				return FaithPoses.Sequence( "CrouchSlideEndSeq" ) is { } loop ? (loop, (slideTick - (start?.Ticks ?? 0)) % MathF.Max( loop.Ticks, 1 )) : (null, 0);
+			case Shows.Crouch when slideToCrouchTick >= 0: return (FaithPoses.Sequence( "CrouchSlideToCrouchSeq" ), slideToCrouchTick);
+			case Shows.Crouch when !walks: return stoopTick >= 0 ? (FaithPoses.Sequence( "StandToCrouchSeq" ), stoopTick) : (null, 0);
+			case Shows.Stand when riseTick >= 0: return (FaithPoses.Sequence( "CrouchToStandSeq" ), riseTick);
+			case Shows.Crouch or Shows.Loco when node >= 0 && FaithPoses.Space( FaithPoses.Nodes[node] ) is { Master: { } master } space && FaithPoses.Sequence( master ) is { } m:
+				return (m, cycle % space.MasterCycles / space.MasterCycles * m.Ticks);
+			default: return Playing();
+		}
+	}
 
 	/// <summary>Her move for the move trackers: the CurrentMove tags of what she plays (its sequence, then its nodes, a node's after its children's).</summary>
 	int SoundMoveNow()
@@ -246,8 +279,9 @@ public sealed partial class CatalystFaithMode
 			case Shows.Loco: yield return "Locomotion Stateflow Node"; yield return node switch { 0 => "Fwd Node", 1 => "FwdLeft Node", 2 => "FwdRight Node", _ => "Bwd Node" }; break;
 			case Shows.Clip: yield return "Jump Node"; break;
 			case Shows.Air when airSeq is not null && ReferenceEquals( airSeq, crouchJumpOn ) && !falls: yield return "CrouchJump Node"; break;
-			case Shows.Air: yield return coiled ? "Coil Node" : springboarding ? "Springboard Node" : airSeq?.Name.EndsWith( "JumpOffSeq" ) == true ? "JumpFromSplineOrHang Node" : falls ? "Fall Node" : "Jump Node"; break;
+			case Shows.Air: yield return coiled ? "Coil Node" : springboarding ? "Springboard Node" : JumpsOff( airSeq ) ? "JumpFromSplineOrHang Node" : falls ? "Fall Node" : "Jump Node"; break;
 			case Shows.Sequence when missNode is not null: yield return missNode; break;
+			case Shows.Sequence when pair is not null: yield return pairDoor is not null ? "PropSlave Node" : "DisarmAndAttack Slave Node"; break;
 			case Shows.Sequence when seq is not null && ReferenceEquals( seq, boostSeq ): yield return "Slide BoostOut Node"; break;
 			case Shows.Sequence when seq is not null && ReferenceEquals( seq, crouchJumpOn ): yield return "CrouchJump Node"; break;
 			case Shows.Sequence when seq?.Name == "CrouchToStandSeq": yield return "CrouchToStand Node"; break;
@@ -260,6 +294,10 @@ public sealed partial class CatalystFaithMode
 			case Shows.Vault: yield return "Vault Node"; break;
 			case Shows.Wall: yield return wallMove == WallMoves.Turn180 ? "WallClimb180 Node" : wallMove == WallMoves.ShiftRight ? "WallClimbShiftRight Node" : wallMove == WallMoves.ShiftLeft ? "WallClimbShiftLeftNode" : wallSeq?.Name.Contains( "Vertical" ) == true ? "WallClimb Node" : wallLow ? "WallrunLow Node" : "Wallrun Node"; break;
 			case Shows.Dash: yield return dashNode; break;
+			case Shows.Slip: yield return SlipNode; break;
+			case Shows.Corner: yield return CornerNode; break;
+			case Shows.Zip: yield return ZipNode; break;
+			case Shows.Bar: yield return FaithPoses.BarNode; if ( bar is not null ) yield return bar.Name; break;
 			// a ladder or pipe: the Ladder / Pipe Stateflow Node, then the Faith.Ladder / Faith.PipeClimb node (their CurrentMove tags start the
 			// pipe and ladder patches: handsteps, pipeslide, piperelease, landintopipe ...)
 			case Shows.Rail: if ( railLine is null ) break; yield return railLine.Pipe ? "Pipe Stateflow Node" : "Ladder Stateflow Node"; if ( RailNodeName() is { } railNode ) yield return railNode; break;
@@ -279,7 +317,7 @@ public sealed partial class CatalystFaithMode
 		if ( !float.IsNaN( bodyYawWas ) ) angularSpeed = MathF.Abs( ((yaw - bodyYawWas + 540) % 360 - 180) * MathF.PI / 180 / dt ); bodyYawWas = yaw;
 		float z = WorldPosition.z / Metre; if ( !float.IsNaN( heightWas ) ) verticalSpeed += ((z - heightWas) / dt - verticalSpeed) * (1 - MathF.Exp( -dt / 0.05f )); heightWas = z;
 		int move = SoundMoveNow(); if ( move != soundMove ) { sounds.Moved( soundMove, move ); if ( SoundsLog ) Log.Info( $"Faith sounds: move {soundMove} -> {move}" ); soundMove = move; }
-		Marks();
+		Marks( dt );
 		FootSteps( dt );
 		sounds.CastRays();
 		sounds.Tick( dt, null );
@@ -287,21 +325,33 @@ public sealed partial class CatalystFaithMode
 	}
 
 	/// <summary>The marks of the sequence she plays that the last frame passed: impacts, and FbTags beginning and ending.</summary>
-	void Marks()
+	void Marks( float dt )
 	{
-		var (q, tick) = Playing();
+		var (q, tick) = Marking(); float passed = dt * 60 + 1.5f;
 		if ( q != markSeq )
 		{
 			// a sequence left: the tags it was in end
 			if ( markSeq is not null ) foreach ( var m in markSeq.Marks ) if ( !m.Impact && m.To > m.From && markTick >= m.From && markTick < m.To ) sounds.Tagged( m.Id, false );
-			markSeq = q; markTick = -0.001f;
+			// come into in its midst (a walk going on, a phase kept): what lies before is not hers
+			markSeq = q; markTick = tick > passed ? tick - dt * 60 : -0.001f;
 		}
-		if ( q is null ) return; float was = markTick; markTick = tick; if ( tick < was ) was = -0.001f;
+		if ( q is null ) return; float was = markTick; markTick = tick;
+		if ( tick < was )
+		{
+			// round again: at its end the marks it had left first, and in a loop from its in-branch on none from before that
+			if ( was + passed >= q.Ticks ) foreach ( var m in q.Marks ) if ( m.From > was && m.From < q.Ticks ) Mark( q, m );
+			was = q.BranchIns.FirstOrDefault( b => b.What == "LoopInBranch" ) is { } into && into.From > 0 && tick >= into.From && tick - into.From <= passed ? into.From - 0.001f : -0.001f;
+		}
 		foreach ( var m in q.Marks )
 		{
-			if ( m.From > was && m.From <= tick ) { if ( m.Impact ) Impact( m.Id ); else { if ( SoundsLog ) Log.Info( $"Faith sounds: tag {m.Id} in {q.Name}" ); sounds.Tagged( m.Id, true ); } }
+			if ( m.From > was && m.From <= tick ) Mark( q, m );
 			if ( !m.Impact && m.To > m.From && m.To > was && m.To <= tick ) sounds.Tagged( m.Id, false );
 		}
+	}
+	void Mark( FaithSequence q, (float From, float To, int Id, bool Impact) m )
+	{
+		if ( m.Impact ) { Impact( m.Id ); return; }
+		if ( SoundsLog ) Log.Info( $"Faith sounds: tag {m.Id} in {q.Name}" ); sounds.Tagged( m.Id, true );
 	}
 
 	/// <summary>The foot-plant scene op's steps (0x142f4dc90), per foot (its toe's channels): down until it lifts; a lifted one that plants steps if 10 ticks have passed.</summary>
@@ -337,7 +387,13 @@ public sealed partial class CatalystFaithMode
 		// MovingSpeedXZ > 0.7) sends it each frame she runs (ours: the SoundEntity's own handling is not read)
 		if ( what == SoundGraph.Start && v.Started && !v.Ending ) return;
 		if ( what == SoundGraph.Start ) v.Started = true;
-		if ( what == SoundGraph.Stop ) { v.Ending = true; v.Started = false; } else v.Told.Add( what );
+		if ( what == SoundGraph.Stop ) { v.Ending = true; v.Started = false; }
+		else
+		{
+			// wanted again while it ends: the stop is still told, then this, and it lives on (until 2026-12-25 it was dropped with the old voice)
+			if ( v.Ending ) { if ( !v.Stopped ) v.Told.Add( SoundGraph.Stop ); (v.Ending, v.Again) = (false, true); }
+			v.Told.Add( what );
+		}
 		if ( v.Heard.Count < 64 ) v.Heard.Add( what );
 	}
 	CatalystMount host => Sandbox.Mounting.Directory.Get( CatalystMount.MountIdent ) as CatalystMount;
@@ -400,9 +456,13 @@ public sealed partial class CatalystFaithMode
 		List<(Live, int)> due = null;
 		foreach ( var v in live.Values )
 		{
-			foreach ( var w in v.Told ) v.Voice.Tell( w ); v.Told.Clear(); if ( v.Ending ) v.Voice.End();
+			if ( v.Again ) { v.Voice.Again(); (v.Again, v.Stopped) = (false, false); }
+			foreach ( var w in v.Told ) v.Voice.Tell( w ); v.Told.Clear(); if ( v.Ending ) { v.Voice.End(); v.Stopped = true; }
 			foreach ( var f in sounds.FieldsInto( v.Node ) ) if ( f != TransformField && sounds.Get( v.Node, f ) is { } val && Number( val ) is { } x ) v.Voice.Given[unchecked( (uint)f )] = x;
-			v.Voice.Distance = Vector3.DistanceBetween( v.At, ear ) / Metre; v.Voice.Velocity = velocity.WithZ( 0 ).Length;
+			v.Voice.Distance = Vector3.DistanceBetween( v.At, ear ) / Metre; 
+			// the game's is the source's own, in all three directions (PhysicsNode, 0x142fe7f80); ours: her body's for all of them, not the hands' own swing.
+			// Flat until 2026-12-25: a slide down a pipe was at no speed, and its patch silent
+			v.Voice.Velocity = shows == Shows.Rail ? velocity.Length : new Vector2( velocity.WithZ( 0 ).Length, verticalSpeed ).Length;
 			// made ahead by about three frames, 42 to 125 ms: a fixed 40 ms (2026-12-21, after "a bit delayed" at 125) ran dry whenever a frame
 			// took longer than the lead, which is the stutter heard only with her (user 2026-12-22). The lead is s&box plumbing, not the game's.
 			int queued = v.Streams?.Min( s => s.QueuedSampleCount ) ?? 0, lead = (int)(SoundGraphVoice.Rate * Math.Clamp( 3 * frameTime, 1 / 24f, 1 / 8f ));

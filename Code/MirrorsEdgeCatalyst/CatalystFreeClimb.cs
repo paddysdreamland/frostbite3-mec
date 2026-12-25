@@ -15,12 +15,13 @@ namespace Frostbite3.MirrorsEdgeCatalyst;
 public sealed class CatalystFreeClimb : Component
 {
 	static readonly List<CatalystFreeClimb> live = new();
-	readonly List<(Vector3 A, Vector3 B)> lines = new();
-	BBox bounds; bool any;
+	readonly List<(Vector3 A, Vector3 B, float Radius)> lines = new();
+	BBox bounds; bool any; float widest;
 
-	public void Add( Vector3 a, Vector3 b )
+	/// <summary>`splineRadius`: the data's, metres; most rungs of the city carry 0.</summary>
+	public void Add( Vector3 a, Vector3 b, float splineRadius = 0 )
 	{
-		lines.Add( (a, b) ); var box = BBox.FromPoints( new[] { a, b } );
+		float r = splineRadius * MeshSetModelLoader.MetresToUnits; widest = Math.Max( widest, r ); lines.Add( (a, b, r) ); var box = BBox.FromPoints( new[] { a, b } );
 		bounds = any ? bounds.AddBBox( box ) : box; any = true;
 	}
 
@@ -39,19 +40,19 @@ public sealed class CatalystFreeClimb : Component
 	protected override void OnDestroy() => live.Remove( this );
 
 	/// <summary>
-	/// The nearest point of any live free-climb line within `radius` of `centre`: the point, the line's ends, and where along it (0..1).
+	/// The nearest point of any live free-climb line within `radius` and the line's own SplineRadius of `centre`: the point, the line's ends, and where along it (0..1).
 	/// </summary>
 	public static (Vector3 Point, Vector3 A, Vector3 B, float T)? Nearest( Vector3 centre, float radius )
 	{
-		(Vector3, Vector3, Vector3, float)? best = null; float bestD = radius;
+		(Vector3, Vector3, Vector3, float)? best = null; float bestD = float.MaxValue;
 		foreach ( var z in live )
 		{
-			if ( !z.any || !z.bounds.Grow( radius ).Contains( centre ) ) continue;
-			foreach ( var (a, b) in z.lines )
+			if ( !z.any || !z.bounds.Grow( radius + z.widest ).Contains( centre ) ) continue;
+			foreach ( var (a, b, own) in z.lines )
 			{
 				var ab = b - a; float len2 = ab.LengthSquared; if ( len2 < 1e-6f ) continue;
 				float t = Math.Clamp( Vector3.Dot( centre - a, ab ) / len2, 0, 1 ); var p = a + ab * t; float d = (p - centre).Length;
-				if ( d <= bestD ) { bestD = d; best = (p, a, b, t); }
+				if ( d <= radius + own && d < bestD ) { bestD = d; best = (p, a, b, t); }
 			}
 		}
 		return best;

@@ -7,3 +7,8 @@ Lato (Assets/fonts/Lato-Medium.ttf)
   The typeface Catalyst's own interface uses, included here so the mount's messages match it. Lato 2.015 by
   Lukasz Dziedzic (tyPoland), from its official release. Copyright (c) 2010-2015 Lukasz Dziedzic, with Reserved Font
   Name Lato. Licensed under the SIL Open Font License, Version 1.1: see Assets/fonts/Lato-OFL.txt.
+
+minimp3 (in Code/Formats/Layer3Tables.cs)
+  The code words and the synthesis window of the MPEG 1 layer 3 standard are taken from minimp3
+  (github.com/lieff/minimp3), which its authors dedicated to the public domain under CC0 1.0. The decoder that uses
+  them is this project's own.

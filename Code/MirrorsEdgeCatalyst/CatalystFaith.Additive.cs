@@ -35,6 +35,9 @@ static class FaithAdditive
 	/// </summary>
 	public static Plain[] Stand { get { lock ( gate ) return stand; } }
 	static Plain[] stand;
+	/// <summary>CameraShakeAdd (UncontrolledSlideLayer's layer 1, mask Faith_ArmsAndHead): its weight comes from the slide (CatalystFaith.UncontrolledSlide.cs).</summary>
+	public static Plain Shake { get { lock ( gate ) return shake; } }
+	static Plain shake;
 
 	/// <summary>The idles' layer sets with an additive layer.</summary>
 	public static readonly string[] Sets = { "HangIdleRightLayer", "HangIdleLeftLayer", "HangFreeIdleRightLayer", "HangFreeIdleLeftLayer",
@@ -88,7 +91,20 @@ static class FaithAdditive
 				st.Add( new Plain { Clip = clip, Mask = mask, Weight = weight } );
 			}
 		}
+		var sh = ReadClip( p, "CameraShakeAdd", bones ); lock ( gate ) shake = sh.Frames > 1 ? new Plain { Clip = sh, Mask = ah, Weight = 1 } : null;
 		lock ( gate ) { layers = made; armsAndHead = ah; stand = st.ToArray(); }
+	}
+
+	/// <summary>Masks and additive clips by name (the balance beam's layers: Faith_UpperBody, Faith_UpperBody_NoCamera, BalanceWalkAddTorso).</summary>
+	public static Mask MaskOf( string name ) { lock ( gate ) return name is null ? null : masksNamed?.GetValueOrDefault( name ); }
+	public static Clip Delta( string name ) { lock ( gate ) return name is null ? null : clipsNamed?.GetValueOrDefault( name ); }
+	static Dictionary<string, Mask> masksNamed; static Dictionary<string, Clip> clipsNamed;
+	public static void ReadNamed( AntPackage p, string[] bones, IEnumerable<string> masks, IEnumerable<string> clips )
+	{
+		var mk = new Dictionary<string, Mask>(); var cl = new Dictionary<string, Clip>();
+		foreach ( var n in masks.Where( n => n is not null ).Distinct() ) if ( p.Find( "BlendMaskListAsset", n ) is { Valid: true } m ) mk[n] = ReadMask( p, m, bones );
+		foreach ( var n in clips.Distinct() ) if ( ReadClip( p, n, bones ) is { Frames: > 0 } c ) cl[n] = c;
+		lock ( gate ) { masksNamed = mk; clipsNamed = cl; }
 	}
 
 	static Mask ReadMask( AntPackage p, AntPackage.Item list, string[] bones )

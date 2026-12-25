@@ -30,6 +30,7 @@ public class CatalystMount : GameMount
 	protected internal override FacePoses.Fitted FaceOn( string mesh, Skeleton skeleton ) => Faces.For( mesh )?.On( skeleton );
 	protected internal override FaceTake IdleFace => Faces["Face_Idle"];
 	protected internal override string OwnLightParameter => EchoLook.DamageName;
+	protected internal override IReadOnlyDictionary<string, Vector4> CodeValues => PamGameSplineRenderEntity.CodeValues;
 	protected internal override IReadOnlyList<string[]> ShaderPackTable => ShaderPacks.Table;
 	static readonly string[] hourly = { "ToD_Windows", "ToD_EmissiveMultiplier" };   // of the shader parameters the game's clock drives, those its shaders read
 	protected internal override IReadOnlyList<string> SceneShaderValues => hourly;

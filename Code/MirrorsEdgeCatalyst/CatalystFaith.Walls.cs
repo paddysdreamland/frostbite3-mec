@@ -14,7 +14,12 @@ namespace Frostbite3.MirrorsEdgeCatalyst;
 public sealed partial class CatalystFaithMode
 {
 	/// <summary>An obstacle analysis result (MovementSystem.Obstacle.*): type, where the face was hit, its normal, height over her feet and horizontal distance (metres).</summary>
-	struct Obstacle { public int Type; public Vector3 Position, Normal; public float Height, Distance, GapLo, GapHi; public bool Spline; }
+	struct Obstacle
+	{
+		public int Type; public Vector3 Position, Normal; public float Height, Distance, GapLo, GapHi; public bool Spline;
+		/// <summary>The thing that was hit, what it forbids her (<see cref="TraversalFlags"/>) and whether it is barbed wire there.</summary>
+		public GameObject Thing; public Collider Shape; public int Cant; public bool Barbed;
+	}
 	float lastTraceYaw;
 	// MovementSystem.Obstacle.Type: 0 None, 1 Wall, 2 Ledge, 3 WallRight, 4 WallLeft (5 Floor, 6 VaultLedge, 7 AssistLedge, 8/9 corner ledges, 10 springboard)
 	const int ObstacleNone = 0, ObstacleWall = 1, ObstacleLedge = 2, ObstacleWallRight = 3, ObstacleWallLeft = 4;
@@ -94,7 +99,7 @@ public sealed partial class CatalystFaithMode
 			float half = (hi - lo) * 0.5f; var c = origin + Vector3.Up * (lo + half) * Metre;
 			var box = new BBox( new Vector3( -0.12f, -0.12f, -half ) * Metre, new Vector3( 0.12f, 0.12f, half ) * Metre );
 			var tr = Scene.Trace.Box( box, c, c + ahead * reach * Metre ).Rotated( rot ).IgnoreGameObjectHierarchy( GameObject.Root ).WithoutTags( "trigger", "water" ).Run();
-			if ( tr.Hit && !tr.StartedSolid && MathF.Abs( tr.Normal.z ) < 0.342f && Vector3.Dot( ahead, tr.Normal ) < 0 )
+			if ( tr.Hit && !tr.StartedSolid && MathF.Abs( tr.Normal.z ) < 0.342f && Vector3.Dot( ahead, tr.Normal ) < 0 && TraversalFlags.Of( tr ) is var cant && (cant & TraversalFlags.NoObstacle) != TraversalFlags.NoObstacle )
 			{
 				// the previous hit against the new face's plane (0x142f450c0): within 0.08 m with normals within 0.92, the same face; the new face in
 				// front of the previous one (the previous behind its plane) with every normal component within 0.707, the wall starts again from it;
@@ -105,6 +110,7 @@ public sealed partial class CatalystFaithMode
 				if ( !same && !(behindNew < 0 && similar) ) { last.Type = ObstacleLedge; last.GapLo = h[Math.Max( 0, i - 2 )]; last.GapHi = hi; return Measured( last, feet ); }
 				hits = same ? hits + 1 : 1;
 				last.Position = tr.HitPosition; last.Normal = tr.Normal; any = true;
+				last.Thing = tr.GameObject; last.Shape = tr.Collider; last.Cant = cant; last.Barbed = TraversalFlags.Barbed( tr );
 				continue;
 			}
 			if ( hits > 0 ) { last.Type = ObstacleLedge; last.GapLo = h[Math.Max( 0, i - 2 )]; last.GapHi = hi; return Measured( last, feet ); }
@@ -149,6 +155,9 @@ public sealed partial class CatalystFaithMode
 
 	static float YawBetween( Vector3 a, Vector3 b ) => MathF.Abs( Wrap( MathF.Atan2( b.y, b.x ) * 180 / MathF.PI - MathF.Atan2( a.y, a.x ) * 180 / MathF.PI ) );
 
+	/// <summary>MovementSystem.CanWallrunOnSurface, from the obstacle analysis.</summary>
+	bool canWallrun = true;
+
 	/// <summary>MovementSystem.IsWallrunAllowed (kernel a0350800), Unlock.ExtendedWallrun taken as unlocked (3 any / 2 wall-runs).</summary>
 	bool WallrunAllowed( float fallingSpeed )
 	{
@@ -159,13 +168,13 @@ public sealed partial class CatalystFaithMode
 		bool inFront = Vector3.Dot( flatN, (jumpStart - o.Position) / Metre ) > 0.3f;
 		float startDistance = new Vector2( jumpStart.x - o.Position.x, jumpStart.y - o.Position.y ).Length / Metre;
 		bool near = hasJumped && startDistance < (fallingSpeed > -0.1f ? 8 : 4);
-		return newWall && fallingSpeed > -3 && runsAny < 3 && runsWall < 2 && side && inFront && near;
+		return newWall && fallingSpeed > -3 && canWallrun && runsAny < 3 && runsWall < 2 && side && inFront && near;
 	}
 
 	/// <summary>
 	/// MovementSystem.IsLowWallrunAllowed (kernel a0350800): IsWallrunAllowed without its last clause (HasJumped and the jump start within 8 / 4
 	/// m): a new wall, falling slower than 3 m/s, the counts under their limits (Unlock.ExtendedWallrun taken as unlocked), a wall to her side,
-	/// the jump started more than 0.3 m out from its face. CanWallrunOnSurface: no surface flags in s&amp;box, every surface allows it.
+	/// the jump started more than 0.3 m out from its face.
 	/// </summary>
 	bool LowWallrunAllowed( float fallingSpeed )
 	{
@@ -173,11 +182,11 @@ public sealed partial class CatalystFaithMode
 		bool newWall = runsAny == 0 || YawBetween( previousWallNormal, o.Normal ) > 45;
 		var flatN = o.Normal.WithZ( 0 ); flatN = flatN.Length > 1e-5f ? flatN.Normal : flatN;
 		bool inFront = Vector3.Dot( flatN, (jumpStart - o.Position) / Metre ) > 0.3f;
-		return newWall && fallingSpeed > -3 && runsAny < 3 && runsWall < 2 && o.Type is ObstacleWallLeft or ObstacleWallRight && inFront;
+		return newWall && fallingSpeed > -3 && canWallrun && runsAny < 3 && runsWall < 2 && o.Type is ObstacleWallLeft or ObstacleWallRight && inFront;
 	}
 
 	/// <summary>The Fall node's LowWallrun window: the fall clip's (JumpFallSeq, CrouchFallSeq and SlideFallSeq all 0..40).</summary>
-	bool LowWallrunOpen() => falls && airSeq is null && FaithPoses.Sequence( "JumpFallSeq" ) is { } q && q.Open( "LowWallrun", airTick );
+	bool LowWallrunOpen() => falls && airSeq is null && (fallSeq ?? FaithPoses.Sequence( "JumpFallSeq" )) is { } q && q.Open( "LowWallrun", airTick );
 
 	/// <summary>Wallrun.LateJumpAllowed (kernel a0350800): under 0.15 s since Wallrun.Timestamp, which the wall-run nodes set every update.</summary>
 	bool LateWallJumpAllowed => Time.Now - wallTimestamp < 0.15f;
@@ -189,7 +198,7 @@ public sealed partial class CatalystFaithMode
 		bool counts = runsClimb < 2 && runsAny < 3;
 		bool close = fallingSpeed > -5 && new Vector2( o.Position.x - here.x, o.Position.y - here.y ).Length / Metre < 0.8f;
 		bool newWall = runsAny == 0 || YawBetween( previousWallNormal, o.Normal ) > 45;
-		return counts && o.Type == ObstacleWall && close && newWall;
+		return counts && o.Type == ObstacleWall && close && canWallrun && newWall;
 	}
 
 	/// <summary>
@@ -202,9 +211,11 @@ public sealed partial class CatalystFaithMode
 		wallObstacle = obstacle; // the analysis ran just before (AnalyzeForVault)
 		bool window = airSeq is not null ? airSeq.Open( "JumpBranch", airTick ) : falls && airTick > 0;
 		wallNote = $"{obstacle.Type}:{obstacle.Height:0.0}:{obstacle.Distance:0.0}{(window ? "w" : "")}";
-		if ( !window ) return null;
 		float fallingSpeed = airVelocity.z; bool moving = new Vector2( airVelocity.x, airVelocity.y ).Length > 0.1f;
-		if ( airSeq is not null && WallClimbAllowed( fallingSpeed, here ) && fallingSpeed > 0 && !held.Duck ) return BeginWall( true, here, airVelocity, dt );
+		if ( window && airSeq is not null && WallClimbAllowed( fallingSpeed, here ) && fallingSpeed > 0 && !held.Duck ) return BeginWall( true, here, airVelocity, dt );
+		// round a corner by its pole, between the two (CatalystFaith.CornerSwing.cs; the Springboard node has its own place for it)
+		if ( !springboarding && CornerFromAir( here, airVelocity, dt ) is { } round ) return round;
+		if ( !window ) return null;
 		if ( moving && WallrunAllowed( fallingSpeed ) ) return BeginWall( false, here, airVelocity, dt );
 		return null;
 	}
@@ -213,7 +224,7 @@ public sealed partial class CatalystFaithMode
 	{
 		var setting = FaithDrivers.Walls.GetValueOrDefault( climb ? "WallclimbDriver" : low ? "WallrunDriverLow" : "WallrunDriver" );
 		if ( setting is null ) return airVelocity * Metre;
-		var o = wallObstacle;
+		var o = wallObstacle; float yawWas = BodyYaw();   // from the node she comes from, so before it is left
 		// the node's tags on entry: wall-run: PreviousObstacle.Normal := Obstacle.Normal, WallRun += 1, HasJumped := false, CurrentMove 8;
 		// wall-climb: AnyType += 1, WallClimb += 1. The driver's start counts the wall-run in AnyType (WallrunDriver only). The WallrunLow node
 		// (read 2026-12-21): PreviousObstacle.Normal := Wallrun.Obstacle.Normal, AnyType += 1 and WallRun += 1 by its own tags, CurrentMove 8,
@@ -225,9 +236,9 @@ public sealed partial class CatalystFaithMode
 		else if ( low ) { runsAny++; runsWall++; currentMove = 8; }
 		else { runsWall++; hasJumped = false; runsAny++; currentMove = 8; }
 		wall = FaithWallrun.Begin( setting, climb ? ObstacleWall : o.Type, G( o.Normal ), G( o.Position / Metre ), G( here / Metre ), jumpStart.z / Metre, G( airVelocity ), climb || low ? 0 : before );
-		climbs = climb; wallLow = low; wallTick = 0; arc = null; meant = null; airSeq = null; falls = false; landPrepare = 0;
+		climbs = climb; wallLow = low; wallTick = 0; LayerHolds( Holding.Wall, o.Thing, o.Shape ); arc = null; meant = null; airSeq = null; falls = false; landPrepare = 0;
 		wallSeq = FaithPoses.Sequence( climb ? "WallRunVerticalSeq" : FaithPoses.Table( low ? "WallrunLowDatabase" : "WallrunDatabase" )?.PickGame( n => o.Type ) );
-		wallYaw = climb ? YawOf( -o.Normal ) : YawOf( Gs( wall.Along ) );
+		wallYaw = yawWas;   // her trajectory goes on from where it faces: the driver turns it (WallTurn)
 		Change( 10 ); shows = Shows.Wall; node = -1;
 		return WallStep( here, dt );
 	}
@@ -269,11 +280,11 @@ public sealed partial class CatalystFaithMode
 				&& BeginWallMove( held.Move.y < -0.5f ? WallMoves.ShiftRight : WallMoves.ShiftLeft, here, cv, dt ) is { } shifted ) return shifted;
 			if ( open && Floor() is not null && cv.z <= 0 ) { LandOn( cv ); return velocity * Metre; }
 			if ( held.Move.x >= -0.5f && HangEntry( here, cv ) && BeginHang( here, cv, false ) ) { wall = null; wallSeq = null; return HangStep( here, dt ); }
-			if ( open && held.Duck || ended ) { LeaveWall(); return FallFrom( here, cv, dt ); }
+			if ( open && held.Duck || ended ) { LeaveWall(); return FallFrom( here, cv, dt, keepsStart: true ); }
 			// then Ladder / Pipe ahead (facing it; any time: CatalystFaith.Rails.cs)
 			if ( RailAhead( here, cv, "wall-climb" ) is { } onRailC ) return onRailC;
 			if ( wall.Elapsed > wall.AlignTime ) HasWall( here ); // the plane from the face (0x142eeb4d0), no way out
-			float wantC = YawOf( -Gs( wall.Normal ) ); float stepC = wall.RotationSpeed * 180 / MathF.PI * dt; float wasC = wallYaw; wallYaw += Math.Clamp( Wrap( wantC - wallYaw ), -stepC, stepC ); LookFollows( wasC, wallYaw );
+			WallTurn( YawOf( -Gs( wall.Normal ) ), dt );
 			var vc = Gs( wall.Velocity( G( here / Metre ), dt ) ); velocity = vc; return vc * Metre;
 		}
 		// through the align time the driver does not look for the wall (HasWall stays true) and pulls her onto the plane 0.32 m off it;
@@ -281,20 +292,34 @@ public sealed partial class CatalystFaithMode
 		bool hasWall = wall.Elapsed <= wall.AlignTime || HasWall( here );
 		var v = Gs( wall.Velocity( G( here / Metre ), dt ) );
 		bool moving = new Vector2( v.x, v.y ).Length > 0.1f;
-		// the Wallrun and WallrunLow nodes' ways out, in their order (read 2026-12-21; SwingAroundCorner not built: splines): in JumpBranch Fall IF
+		// the Wallrun and WallrunLow nodes' ways out, in their order (read 2026-12-21): in JumpBranch Fall IF
 		// !Wallrun.HasWall, !Character.IsMoving, Input.CrouchHold; Jump IF Input.Jump; Fall IF !Input.Moving; LandConduit IF !Input.Jump; Fall at EndBranch
+		// before all of them, in JumpBranch, round a corner by its pole on the side she runs on (CatalystFaith.CornerSwing.cs)
+		if ( open && !climbs && CornerSwing( here, v, dt, wall.Side == ObstacleWallLeft, wallLow ? "low wall-run" : "wall-run" ) is { } round ) return round;
 		if ( open && (!hasWall || !moving || held.Duck) ) { LeaveWall(); return FallFrom( here, v, dt ); }
 		if ( open && JumpPressed ) { LeaveWall(); return WallJump( here, v, dt ); }
 		if ( open && !stick ) { LeaveWall(); return FallFrom( here, v, dt ); }
 		if ( open && Floor() is not null && v.z <= 0 ) { LandOn( v ); return velocity * Metre; }
 		if ( ended ) { LeaveWall(); return FallFrom( here, v, dt ); }
-		// then Pipe / Ladder ahead (Forward.CanEnter alone, any time; the Wallrun node's Bar and IntoZipline between them: splines not built)
+		// then Pipe / Ladder ahead (Forward.CanEnter alone, any time; the Wallrun node has its bars and zip lines between the two)
 		if ( RailAhead( here, v, wallLow ? "low wall-run" : "wall-run", faces: false ) is { } onRailW ) return onRailW;
-		// her trajectory turns onto the run at the driver's RotationSpeed (0x142ef6da0 not decoded: straight toward it)
-		float want = climbs ? YawOf( -Gs( wall.Normal ) ) : YawOf( Gs( wall.Along ) );
-		float step = wall.RotationSpeed * 180 / MathF.PI * dt; float was = wallYaw; wallYaw += Math.Clamp( Wrap( want - wallYaw ), -step, step ); LookFollows( was, wallYaw );
+		// the Wallrun node (not the low one) into the bars, any time: its way asks for nothing itself, the bars' own first ways do (read 2026-12-24)
+		if ( !wallLow && IntoBar( here, v, dt, "wall-run", false, false, neither: true ) is { } onBar ) return onBar;
+		if ( !wallLow && IntoZip( here, v, dt, "wall-run" ) is { } onZip ) return onZip;   // and a zip line, any time (CatalystFaith.Zipline.cs)
+		WallTurn( YawOf( Gs( wall.Along ) ), dt );
 		velocity = v;
 		return v * Metre;
+	}
+
+	/// <summary>
+	/// The driver turns her trajectory along the run, or to the wall as she climbs it (0x142ef6da0, read 2026-12-25): by its RotationSpeed, eased in over
+	/// its AlignTime and out over the last 40 deg - so she nears it and stays a little turned to the wall all along, never quite beside it: what a
+	/// ladder or a pipe grabbed out of a wall-run tells its side by (RailDriverStart). MaximumAngleDelta is not in it.
+	/// </summary>
+	void WallTurn( float want, float dt )
+	{
+		float left = Wrap( want - wallYaw ), step = wall.RotationSpeed * 180 / MathF.PI * dt * (wall.AlignTime > 0 ? Math.Clamp( wall.Elapsed / wall.AlignTime, 0, 1 ) : 1) * Math.Clamp( MathF.Abs( left ) / 40, 0, 1 );
+		float was = wallYaw; wallYaw += Math.Clamp( left, -step, step ); LookFollows( was, wallYaw );
 	}
 
 	bool HasWall( Vector3 here )
@@ -307,17 +332,19 @@ public sealed partial class CatalystFaithMode
 			float angle = MathF.Acos( Math.Clamp( Vector3.Dot( tr.Normal, Gs( wall.Along ) ), -1, 1 ) ) * 180 / MathF.PI;
 			if ( angle > 180 || angle < 90 - wall.MaximumAngleDelta ) return false;
 		}
-		wall.Normal = G( tr.Normal ); wall.PlanePoint = G( here / Metre );
+		// not onto a face she may not run on: its flag, or an exclusion volume where it was hit (0x142eeb4d0)
+		if ( (TraversalFlags.Of( tr ) & TraversalFlags.Wallrun) != 0 || (PamMovementExclusionEntity.At( Scene, tr.HitPosition ) & PamMovementExclusionEntity.Wallrun) != 0 ) return false;
+		wall.Normal = G( tr.Normal ); wall.PlanePoint = G( here / Metre ); LayerHolds( Holding.Wall, tr.GameObject, tr.Collider );
 		return true;
 	}
 
 	void LeaveWall() { if ( !climbs ) currentMove = 0; wall = null; wallSeq = null; wallLow = false; if ( shows == Shows.Wall ) shows = Shows.Air; } // the Wallrun node's CurrentMove resets on leave
 
 	/// <summary>Off the wall falling: the Fall node (FallingDriver, her own speed).</summary>
-	Vector3 FallFrom( Vector3 here, Vector3 v, float dt )
+	Vector3 FallFrom( Vector3 here, Vector3 v, float dt, bool keepsStart = false )
 	{
 		var setting = FaithDrivers.Falls.GetValueOrDefault( "FallingDriver" );
-		airborne = true; jumpStart = here;
+		airborne = true; if ( !keepsStart ) { jumpStart = here; jumpStartZ = here.z; }
 		arc = FaithArc.Begin( setting, F( here / Metre ), F( v ), F( Rotation.FromYaw( Controller.EyeAngles.yaw ).Forward ), FaithDrivers.Gravity ); arc.Up = v.z;
 		meant = null; airSeq = null; falls = true; airTick = 0; fallX = 0; Change( 10 ); shows = Shows.Air;
 		arc.Time += dt; var to = S( arc.At( arc.Time ) ) * Metre; meant = to; return (to - here) / dt;
@@ -363,7 +390,7 @@ public sealed partial class CatalystFaithMode
 	string assistNote = "-";
 
 	/// <summary>The Fall node's LateJump window: open while the fall clip's LateJump branch is (JumpFallSeq's tags).</summary>
-	bool LateJumpOpen() => falls && airSeq is null && FaithPoses.Sequence( "JumpFallSeq" ) is { } q && q.Open( "LateJump", airTick );
+	bool LateJumpOpen() => falls && airSeq is null && (fallSeq ?? FaithPoses.Sequence( "JumpFallSeq" )) is { } q && q.Open( "LateJump", airTick );
 
 	/// <summary>
 	/// The jump out of a fall: the Jump node, the jump table by her speed and CurrentMove (1 after running off a ledge: the Locomotion node's
@@ -470,6 +497,8 @@ public sealed partial class CatalystFaithMode
 	{
 		if ( Controller is null ) return; float d = Wrap( after - before ); if ( MathF.Abs( d ) < 1e-4f ) return;
 		var a = Controller.EyeAngles; a.yaw += d; Controller.EyeAngles = a;
+		// the camera constraint takes the mouse's own turn only (0x142f2b4f0: feature +0xe14), not this one (+0xdfc, added by the look update)
+		if ( !float.IsNaN( lookYawLast ) ) lookYawLast += d;
 	}
 
 	/// <summary>

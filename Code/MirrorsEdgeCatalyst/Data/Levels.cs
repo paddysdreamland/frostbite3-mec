@@ -32,6 +32,8 @@ public struct CollisionBox
 public struct ClimbLine
 {
 	public Vector3 Bottom, Top, Normal; public bool Pipe, FreeClimb;
+	/// <summary>The data's SplineRadius (metres): by how much further than a query's own reach the line is found.</summary>
+	public float SplineRadius;
 	/// <summary>PamGameSplineData ExitAtStart (+0x61) / ExitAtEnd (+0x62): SplineSystem.Active.ExitAtStartAllowed / ExitAtEndAllowed (the pipes'
 	/// exits at the bottom / top; 18 pipes allow neither).</summary>
 	public bool ExitAtStart, ExitAtEnd;
@@ -150,6 +152,14 @@ public static class Levels
 		public readonly List<SecurityCamera> Cameras = new();
 		/// <summary>The springboards' and swings' own arcs (PamCustomArcEntityData, <see cref="ArcVolume"/>).</summary>
 		public readonly List<ArcVolume> Arcs = new();
+		/// <summary>The boxes that switch some of Faith's moves off (PamMovementExclusionEntityData, <see cref="MovementExclusion"/>).</summary>
+		public readonly List<MovementExclusion> MovementExclusions = new();
+		/// <summary>The boxes on whose slopes Faith slides down uncontrolled (PamUncontrollableSlideEntityData, <see cref="UncontrollableSlide"/>).</summary>
+		public readonly List<UncontrollableSlide> UncontrollableSlides = new();
+		/// <summary>The bars, beams and corner poles Faith swings, climbs and balances on (PamGameSplineEntityData, <see cref="GameSpline"/>).</summary>
+		public readonly List<GameSpline> Splines = new();
+		/// <summary>What the layers have of lines and ropes, by their own ids: the file that joins the layers links them (<see cref="GameSplineRope"/>).</summary>
+		internal readonly Dictionary<Guid, GameSpline> LineOf = new(); internal readonly Dictionary<Guid, GameSplineRope> RopeOf = new();
 		/// <summary>Where a worker of the city works (a construction prefab: welding, hammering, a foreman): the prefab and where it stands.</summary>
 		public readonly List<(string Prefab, Matrix4x4 Transform)> Workers = new(); }
 
@@ -193,6 +203,10 @@ public static class Levels
 			var t = Transforms.LinearTransform( o.Get<EbxObject>( "BlueprintTransform" ) ) * worldTransform;
 			WalkPrefab( fs, layer, t, result, lights, boxes, reflections, winds, sounds, climbs, stats, chain, 0, new( null, null, false, false, set ), extras );
 		}
+		// the ropes along the lines of its layers
+		if ( extras is { RopeOf.Count: > 0 } ) foreach ( var l in p.Root.List( "LinkConnections" ).OfType<EbxObject>() )
+			if ( Convert.ToInt32( l["SourceFieldId"] ?? 0 ) == GameSplineRope.Link && l["Source"] is EbxPointer { Kind: EbxPointerKind.External } from && l["Target"] is EbxPointer { Kind: EbxPointerKind.External } to && extras.LineOf.TryGetValue( from.InstanceGuid, out var line ) && extras.RopeOf.TryGetValue( to.InstanceGuid, out var rope ) )
+			{ line.Rope = rope; if ( !extras.Splines.Contains( line ) ) extras.Splines.Add( line ); }
 		return result;
 	}
 
@@ -241,8 +255,14 @@ public static class Levels
 			var drives = lights is not null || extras is not null ? LightDrive.Read( p, placed, placed?.Pulse ?? 0 ) : null;
 			// a security camera: its head is the controller's to place and turn
 			SecurityCamera camera = null; if ( extras is not null && !with.Hidden && (camera = SecurityCamera.Read( fs, prefab, p, parent, with.Values )) is not null ) extras.Cameras.Add( camera );
-			// a door that works has its logic beside it
-			bool door = p.Objects.Any( o => o?.Type == "SpatialPrefabReferenceObjectData" && Name( fs, o["Blueprint"] )?.EndsWith( "/pf_doorlogic", StringComparison.OrdinalIgnoreCase ) == true );
+			// a door that works has its logic beside it (gameplay/interactive/door/pf_doorlogic), and what that is given: 1660725334 whether it is on (its
+			// culling's Enabled), -1112179773 / 723857592 the approaches it writes off for the animation (Door.DisableLeft / RightHingedApproach)
+			DoorLogic door = null;
+			if ( p.Objects.FirstOrDefault( o => o?.Type == "SpatialPrefabReferenceObjectData" && Name( fs, o["Blueprint"] )?.EndsWith( "/pf_doorlogic", StringComparison.OrdinalIgnoreCase ) == true ) is { } doorLogic )
+			{
+				var said = wiring?.GivenTo( doorLogic ); bool Said( int field, bool none ) => said is not null && said.TryGetValue( field, out var v ) && v is bool b ? b : none;
+				door = new( p.Objects.FirstOrDefault( o => o?.Type == "PamAntDrivenMeshPartsEntityData" )?.Get<float>( "InitialYawRotationOffset" ) ?? 0, Said( -1112179773, false ), Said( 723857592, false ), Said( 1660725334, true ) );
+			}
 			// what a timeline here moves rides on that; the rest on whatever this prefab rides on. A track has no scale: the thing keeps its own
 			Carrier Moving( EbxObject o, Matrix4x4 own )
 			{
@@ -259,7 +279,7 @@ public static class Levels
 				if ( wiring is not null ) { o = wiring.Set( o ); if ( o.Type != "ObjectReferenceObjectData" && o.Get<bool>( "Excluded" ) ) { stats.Excluded++; continue; } }
 				if ( with.Hidden && o.Type is not ("ObjectReferenceObjectData" or "SpatialPrefabReferenceObjectData" or "ReferenceObjectData") ) continue;
 				if ( lights is not null && ReadLight( o, parent ) is { } light ) { light.Carrier = Moving( o, Transforms.LinearTransform( o.Get<EbxObject>( "Transform" ) ) ); light.Drive = drives?.GetValueOrDefault( o.Index ); lights.Add( light ); continue; }
-				if ( boxes is not null && ReadBox( o, parent ) is { } box ) { if ( !door ) boxes.Add( box ); continue; }   // a door's own box stands in its way when it is open
+				if ( boxes is not null && ReadBox( o, parent ) is { } box ) { if ( door is null ) boxes.Add( box ); continue; }   // a door's own box stands in its way when it is open
 				if ( reflections is not null && ReadReflection( o, parent ) is { } reflection ) { reflections.Add( reflection ); continue; }
 				if ( winds is not null && ReadWind( o, parent ) is { } wind ) { winds.Add( wind ); continue; }
 				if ( climbs is not null && ReadClimb( o, parent ) is { } climb ) { climbs.Add( climb ); continue; }
@@ -274,6 +294,16 @@ public static class Levels
 						ForwardSpeed = o.Get<float>( "ForwardSpeed" ), JumpHeight = o.Get<float>( "JumpHeight" ), Type = o["ArcType"] is EbxEnum at ? at.Value : Convert.ToInt32( o["ArcType"] ?? 0 ), Bidirectional = o.Get<bool>( "Bidirectional" ) } );
 					continue;
 				}
+				if ( extras is not null && o.Type == "PamMovementExclusionEntityData" ) { if ( MovementExclusion.Read( o, parent ) is { } excluded ) extras.MovementExclusions.Add( excluded ); continue; }
+				if ( extras is not null && o.Type == "PamGameSplineEntityData" )
+				{
+					// a line Faith uses, or any with a rope along it
+					var link = p.Root.List( "LinkConnections" ).OfType<EbxObject>().FirstOrDefault( l => Convert.ToInt32( l["SourceFieldId"] ?? 0 ) == GameSplineRope.Link && p.Resolve( l["Source"] )?.Index == o.Index );
+					var rope = link is not null && p.Resolve( link["Target"] ) is { } hung ? GameSplineRope.Read( fs, hung ) : null; var spline = GameSpline.Read( o, parent );
+					if ( (spline ?? GameSpline.Read( o, parent, true )) is { } line ) { line.Rope = rope; if ( o.InstanceGuid != Guid.Empty ) extras.LineOf[o.InstanceGuid] = line; if ( spline is not null || rope is not null ) { extras.Splines.Add( line ); continue; } }
+				}
+				if ( extras is not null && GameSplineRope.Read( fs, o ) is { } hangs ) { if ( o.InstanceGuid != Guid.Empty ) extras.RopeOf[o.InstanceGuid] = hangs; continue; }
+				if ( extras is not null && o.Type == "PamUncontrollableSlideEntityData" ) { if ( UncontrollableSlide.Read( o, parent ) is { } slide ) extras.UncontrollableSlides.Add( slide ); continue; }
 				if ( extras is not null && o.Type == "EmitterExclusionVolumeData" ) { if ( o.Get<bool>( "Enabled", true ) ) extras.Exclusions.Add( Transforms.LinearTransform( o.Get<EbxObject>( "Transform" ) ) * parent ); continue; }
 				if ( extras is not null && o.Type == "LensFlareEntityData" )
 				{
@@ -299,7 +329,7 @@ public static class Levels
 				{
 					case "ObjectBlueprint":
 						if ( extras is not null && !hidden ) foreach ( var (flare, at) in FlaresOn( fs, target ) ) extras.Flares.Add( new() { Flare = flare, Transform = t, On = at, Carrier = carrier, Group = wiring?.GroupOf( o ) ?? 0 } );
-						result.Add( new Placement { Blueprint = target, Transform = t, Variation = Name( fs, o["ObjectVariation"] ) is { } livery ? ShaderDatabase.HashName( livery ) : with.Variation, Loose = free, Hidden = hidden, Channel = wiring?.ChannelOf( o ), Group = wiring?.GroupOf( o ) ?? 0, Carrier = carrier, Opens = door && target[(target.LastIndexOf( '/' ) + 1)..].StartsWith( "door_", StringComparison.OrdinalIgnoreCase ) } );
+						result.Add( new Placement { Blueprint = target, Transform = t, Variation = Name( fs, o["ObjectVariation"] ) is { } livery ? ShaderDatabase.HashName( livery ) : with.Variation, Loose = free, Hidden = hidden, Channel = wiring?.ChannelOf( o ), Group = wiring?.GroupOf( o ) ?? 0, Carrier = carrier, Door = target[(target.LastIndexOf( '/' ) + 1)..].StartsWith( "door_", StringComparison.OrdinalIgnoreCase ) ? door : null } );
 						break;
 					case "ClothObjectBlueprint":
 						result.Add( new Placement { Blueprint = target, Transform = t, Variation = Name( fs, o["ObjectVariation"] ) is { } dye ? ShaderDatabase.HashName( dye ) : with.Variation, Cloth = true, Hidden = hidden, Carrier = carrier } );
@@ -351,12 +381,12 @@ public static class Levels
 		static Vector3 V( object v ) => v is EbxObject p ? new( p.Get<float>( "x" ), p.Get<float>( "y" ), p.Get<float>( "z" ) ) : Vector3.Zero;
 		var points = o.List( "LocalPoints" ); if ( points.Count < 2 ) return null; var t = Transforms.LinearTransform( o.Get<EbxObject>( "Transform" ) ) * parent;
 		if ( o["SplineType"].ToString() == "GameSplineType_FreeClimb" )
-			return new ClimbLine { Bottom = Vector3.Transform( V( points[0] ), t ), Top = Vector3.Transform( V( points[^1] ), t ), Normal = Vector3.TransformNormal( V( o.List( "Normals" ).FirstOrDefault() ), t ), FreeClimb = true };
+			return new ClimbLine { Bottom = Vector3.Transform( V( points[0] ), t ), Top = Vector3.Transform( V( points[^1] ), t ), Normal = Vector3.TransformNormal( V( o.List( "Normals" ).FirstOrDefault() ), t ), FreeClimb = true, SplineRadius = o.Get<float>( "SplineRadius", 1 ) };
 		// every ladder and pipe runs from its first point at the bottom (the spline's t 0) to the top (t 1; checked 2026-12-21 on all 30 and 58)
 		var (a, b) = (Vector3.Transform( V( points[0] ), t ), Vector3.Transform( V( points[^1] ), t ));
 		if ( b.Y - a.Y < 0.5f ) return null;
 		return new ClimbLine { Bottom = a, Top = b, Normal = Vector3.TransformNormal( V( o.List( "Normals" ).FirstOrDefault() ), t ), Pipe = o["SplineType"].ToString() == "GameSplineType_Pipe",
-			ExitAtStart = o.Get<bool>( "ExitAtStart", true ), ExitAtEnd = o.Get<bool>( "ExitAtEnd", true ) };
+			ExitAtStart = o.Get<bool>( "ExitAtStart", true ), ExitAtEnd = o.Get<bool>( "ExitAtEnd", true ), SplineRadius = o.Get<float>( "SplineRadius", 1 ) };
 	}
 
 	/// <summary>A reflection volume; null for anything else or a disabled one.</summary>

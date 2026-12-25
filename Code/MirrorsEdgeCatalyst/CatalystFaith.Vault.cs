@@ -123,6 +123,9 @@ public sealed partial class CatalystFaithMode
 	void AnalyzeForVault( Vector3 here, Vector3 velocity, float magnitude, float stickAngle )
 	{
 		obstacle = Analyze( here, Controller.EyeAngles.yaw, velocity, magnitude, stickAngle ); behind = default;
+		// MovementSystem.CanWallrunOnSurface: not on barbed wire, nor on a thing or in a volume that forbids it
+		int excluded = obstacle.Type > ObstacleNone ? PamMovementExclusionEntity.At( Scene, obstacle.Position ) : 0;
+		canWallrun = !obstacle.Barbed && (obstacle.Cant & TraversalFlags.Wallrun) == 0 && (excluded & PamMovementExclusionEntity.Wallrun) == 0;
 		if ( obstacle.Type != ObstacleLedge ) return;
 		var o = obstacle;
 		// a free-climb line is its own ledge (0x142f12190 runs the behind / hang checks on it, not the ledge top)
@@ -133,6 +136,10 @@ public sealed partial class CatalystFaithMode
 		if ( canHang ) canHang = FindHang( o.Position, o.Normal, out moveHangFree ); else moveHangFree = false;   // FindHangPosition (CatalystFaith.Corners.cs)
 		obstacle = o; behind = BehindCheck( o, topNormal, canHang, Rotation.FromYaw( lastTraceYaw ), here, velocity, floorZ );
 		if ( behind.CanVault ) obstacle.Type = 6; // VaultLedge
+		// last, what the thing or a volume at the ledge forbids (0x142f02740): the kind of obstacle stays
+		excluded = PamMovementExclusionEntity.At( Scene, o.Position );
+		if ( (excluded & PamMovementExclusionEntity.Vault) != 0 || (o.Cant & TraversalFlags.Vault) != 0 ) behind.CanVault = false;
+		if ( (excluded & PamMovementExclusionEntity.Hang) != 0 || (o.Cant & TraversalFlags.Climb) != 0 ) behind.CanHang = false;
 		SpringboardRecordNow( here ); // the Springboard Processor's record (CatalystFaith.Springboard.cs)
 	}
 
@@ -151,7 +158,7 @@ public sealed partial class CatalystFaithMode
 		} );
 		// a row may be a random chooser of sequences (VaultOverHighFastRandom); one is drawn by its weights
 		if ( (FaithPoses.Sequence( pick ) ?? FaithPoses.RandomRow( pick, vaultRandom )) is not { Vault: { } } q ) { vaultNote = $"no vault row ({pick ?? "none"}, score {t.LastScore})"; return false; }
-		vault = q; vaultTick = 0; vaultYaw = YawOf( b.Across ); vaultHeave = false; SpringboardFromVault( here );
+		vault = q; vaultTick = 0; vaultYaw = YawOf( b.Across ); vaultHeave = false; LayerHolds( Holding.Obstacle, obstacle.Thing, obstacle.Shape ); SpringboardFromVault( here );
 		vaultL = b.Top; vaultE = q.VaultEnd?.EndsWith( "Min" ) == true ? b.Min : b.Max;
 		vaultJ0 = here + Rotation.FromYaw( vaultYaw ) * ConnectModel( q, 0 ); vaultB = here;
 		// the VaultController (0x142f1f730): before the align the clip plays at the rate that brings Connect to the ledge when she gets there
@@ -245,6 +252,8 @@ public sealed partial class CatalystFaithMode
 			return v.WithZ( 0 ) * Metre;
 		}
 		bool ended = vaultTick >= q.Ticks || q.Open( "EndBranch", vaultTick ) || (q.Name == "VaultStopSeq" && held.Move.Length > 1e-4f && q.Open( "MoveOut", vaultTick ));
+		// the Vault node's bar ahead or beam at her feet, in EndBranch (CatalystFaith.Bars.cs)
+		if ( !vaultHeave && q.Open( "EndBranch", vaultTick ) && IntoBar( to, v, dt, "vault", true, true, floorAllowed: false ) is { } onBar ) return onBar;
 		if ( ended || (q.Open( "FallOut", vaultTick ) && Floor() is null && p > e) )
 		{
 			// out at the speed she went from the align to the end (the placement's last step is short once the clip has reached its end)

@@ -32,9 +32,11 @@ public sealed partial class LogicGraph
 	public Func<Vector3, Vector3, RayHit?> Cast;
 	/// <summary>A surface by its material number (what a ray hit): its sound material and how much sound it throws back (null: not known).</summary>
 	public Func<int, PhysicsMaterial> MaterialOf;
-	public readonly record struct RayHit( float Distance, int Material, Vector3 Position, Vector3 Normal );
+	/// <param name="Material">the physics material's index (what it throws back)</param>
+	/// <param name="Sound">the surface's sound material number, where the host knows it itself; -1: the physics material's own</param>
+	public readonly record struct RayHit( float Distance, int Material, Vector3 Position, Vector3 Normal, int Sound = -1 );
 	/// <summary>What a RayCast entity found: its Result, as an audio raycast calculation reads it.</summary>
-	public sealed record RayResult( bool Hit, float Distance, int Material, Vector3 Position, Vector3 Normal, float Length );
+	public sealed record RayResult( bool Hit, float Distance, int Material, Vector3 Position, Vector3 Normal, float Length, int Sound = -1 );
 
 	static readonly int OnCalculate = Id( "OnCalculate" ), OnValueChanged = Id( "OnValueChanged" ), InValue = Id( "InValue" ), CacheIt = 2089019715,
 		TriggerOnce = Id( "TriggerOnce" ), RaycastUpdated = Id( "RaycastUpdated" ), RayStart = 739981334, RayStop = 1500694105, RayGo = -222140518,
@@ -196,7 +198,7 @@ public sealed partial class LogicGraph
 	void Shoot( Node ray )
 	{
 		Vector3 from = Vec( Get( ray, Id( "Start" ) ) ), to = Vec( Get( ray, Id( "Stop" ) ) ); float length = Vector3.Distance( from, to );
-		found[ray] = Cast?.Invoke( from, to ) is { } hit ? new RayResult( true, hit.Distance, hit.Material, hit.Position, hit.Normal, length ) : new RayResult( false, length, 0, to, default, length );
+		found[ray] = Cast?.Invoke( from, to ) is { } hit ? new RayResult( true, hit.Distance, hit.Material, hit.Position, hit.Normal, length, hit.Sound ) : new RayResult( false, length, 0, to, default, length );
 	}
 
 	/// <summary>
@@ -217,7 +219,7 @@ public sealed partial class LogicGraph
 			bool limited = r.Get<bool>( "RayMaxDistanceLimitEnabled" ); float most = r.Get<float>( "RayMaxDistanceLimit" ); bool hit = got.Hit && (!limited || got.Distance <= most);
 			weights += w; sum += w * (hit ? got.Distance : limited ? most : got.Length); if ( hit ) hits += w; else if ( i == modifier ) modifierHit = false;
 			var what = hit ? MaterialOf?.Invoke( got.Material ) : null; if ( hit ) thrown += w * (what?.Reflection ?? 0);
-			kinds.Add( hit ? what?.Sound ?? got.Material : 0 );
+			kinds.Add( !hit ? 0 : got.Sound >= 0 ? got.Sound : what?.Sound ?? 0 );
 		}
 		float ratio = weights > 1e-6f ? hits / weights : 0f;
 		if ( field == AverageDistance ) return weights > 1e-6f ? sum / weights : 0f;

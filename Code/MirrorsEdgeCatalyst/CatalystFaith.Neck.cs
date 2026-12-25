@@ -60,8 +60,12 @@ public sealed partial class CatalystFaithMode
 				break;
 			case Shows.Clip: l.Add( ("Jump", 1, 2) ); break; // the take-off clip a jump without a jump sequence plays
 			case Shows.Air:
-				if ( airSeq?.Name.EndsWith( "JumpOffSeq" ) == true ) l.Add( ("JumpFromSplineOrHang", 1, 2) );
+				if ( JumpsOff( airSeq ) ) l.Add( ("JumpFromSplineOrHang", 1, 2) );
 				else l.Add( falls ? ("Fall", 1, 2) : ("Jump", 1, 2) );
+				break;
+			// a bar: the Bar Stateflow Node's own weight, then its inner node's where it has one
+			case Shows.Bar:
+				foreach ( var n in new[] { FaithPoses.BarNode, bar?.Name } ) if ( FaithPoses.GameNode( n ) is { } tags ) foreach ( var f in tags.Floats ) if ( f.State == "Character.Weight.SwanNeck" ) l.Add( (n, f.Value, tags.FloatLeaves.GetValueOrDefault( f.State )) );
 				break;
 			case Shows.Sequence: if ( seqHeavy ) l.Add( ("HeavyLanding", 1, 2) ); break;
 			case Shows.Hang:

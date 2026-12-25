@@ -14,7 +14,8 @@ namespace Frostbite3.MirrorsEdgeCatalyst;
 /// The city's screens and the films on them (<see cref="BillboardChannels"/>). Each channel is one film for every screen that listens
 /// to it, chosen by the district the player is in. It is decoded on other threads a few pictures ahead, in whichever of its five sizes
 /// the nearest screen in view needs; out of view it goes on in the smallest. Where nothing plays a screen stays dark, as in the game.
-/// Its sound comes out of the two nearest screens (<see cref="Voice"/>).
+/// Its sound comes out of the two nearest screens (<see cref="Voice"/>). The news is a programme of its own, one film after another,
+/// which goes on where nobody watches.
 /// </summary>
 public sealed class CatalystBillboards : IDisposable
 {
@@ -98,15 +99,19 @@ public sealed class CatalystBillboards : IDisposable
 		public BillboardFeed Feed; public Billboard Billboard; public double Start;
 		public Reel Showing, Coming;   // coming: another size that takes over with its first picture
 		public int Longest; public double Seconds; public double SmallerSince = -1; public bool Failed, Mute;
-		public Texture Picture; public int Pictures; public Voice Voice;
+		public Texture Picture; public int Pictures; public Voice Voice; public SoundGraphVoice Trial; public double Asked;
 		public int Largest;   // sizes before this one take the machine longer than they last
 	}
 
 	readonly FrostbiteFileSystem fs; readonly BillboardChannels channels; readonly DistrictMap map; readonly Scene scene;
 	readonly List<Screen> screens = new(); readonly Dictionary<int, Film> films = new(); readonly List<(Texture Picture, double Until)> old = new(); readonly HashSet<string> silent = new();
 	int district = -1; double think; float decode, spent;
+	BillboardFeed news; double newsBegan, newsNext = -1;   // the film of the news programme that is on, since when, and when the next is due
 
-	public CatalystBillboards( FrostbiteFileSystem fs, Scene scene, BillboardChannels channels, DistrictMap map ) => (this.fs, this.scene, this.channels, this.map) = (fs, scene, channels, map);
+	public CatalystBillboards( FrostbiteFileSystem fs, Scene scene, BillboardChannels channels, DistrictMap map )
+	{
+		(this.fs, this.scene, this.channels, this.map) = (fs, scene, channels, map); foreach ( var f in channels.Feeds ) Patch( f.Patch );   // read while the city loads
+	}
 
 	public void Add( ModelRenderer renderer, int channel )
 	{
@@ -119,7 +124,7 @@ public sealed class CatalystBillboards : IDisposable
 	/// <summary>The films have their sound.</summary>
 	public bool Sound { get; set; } = true;
 
-	public string Status => $"district {district}; {screens.Count} screens; a picture takes {decode:0.0} ms on other threads, the rest {spent:0.00} ms a frame; " + (films.Count == 0 ? "nothing plays" : string.Join( ", ", films.OrderBy( f => f.Key ).Select( f => $"{f.Key}: {f.Value.Feed.Billboard.Split( '/' )[^1]}{(f.Value.Picture is { } p ? $" {p.Width}x{p.Height}" : "")}{(f.Value.Voice is { } v ? $" heard {v.Loud:0.00}" : "")}" ) ));
+	public string Status => $"district {district}; {screens.Count} screens; a picture takes {decode:0.0} ms on other threads, the rest {spent:0.00} ms a frame; " + (films.Count == 0 ? "nothing plays" : string.Join( ", ", films.OrderBy( f => f.Key ).Select( f => $"{f.Key}: {f.Value.Feed.Billboard.Split( '/' )[^1]}{(f.Value.Picture is { } p ? $" {p.Width}x{p.Height}" : "")}{(f.Value.Voice is { } v ? $" heard {MathF.Max( v.Loud[0], v.Loud[1] ):0.00}" : "")}" ) ));
 
 	public void Update()
 	{
@@ -178,14 +183,17 @@ public sealed class CatalystBillboards : IDisposable
 			bool seen = far < radius * 1.5f || Vector3.Dot( to, forward ) + radius * reach > far / reach;
 			s.Pixels = seen ? MathF.Min( MathF.Max( box.Size.x, MathF.Max( box.Size.y, box.Size.z ) ) / MathF.Max( far - radius, Metre / 2 ) * focal, width ) : 0;
 		}
+		if ( newsNext < 0 ) newsNext = now + channels.NewsBegins;
+		if ( news is { Loop: false } && now >= newsBegan + news.Seconds ) (news, newsNext) = (null, now);
+		if ( news is null && now >= newsNext && channels.NewsAgain > 0 ) (news, newsBegan, newsNext) = (channels.NextNews( Random.Shared ), now, now + channels.NewsAgain);
 		foreach ( var channel in screens.Select( s => s.Channel ).Concat( films.Keys ).Distinct().ToList() )
 		{
-			var feed = screens.Any( s => s.Channel == channel ) ? channels.On( channel, district ) : null; var film = films.GetValueOrDefault( channel );
-			if ( film?.Feed != feed )
+			bool heard = news?.Channel == channel; var feed = !screens.Any( s => s.Channel == channel ) ? null : heard ? news : channels.On( channel, district ); var film = films.GetValueOrDefault( channel );
+			if ( film?.Feed != feed || heard && film is not null && film.Start != newsBegan )
 			{
 				if ( film is not null ) { Retire( film.Picture ); film.Picture = null; Stop( film ); films.Remove( channel ); film = null; }
 				if ( feed is null || silent.Contains( feed.Billboard ) ) continue;
-				if ( Billboard.Read( fs, feed.Billboard ) is { } billboard ) films[channel] = film = new() { Feed = feed, Billboard = billboard, Start = now };
+				if ( Billboard.Read( fs, feed.Billboard ) is { } billboard ) films[channel] = film = new() { Feed = feed, Billboard = billboard, Start = heard ? newsBegan : now };
 				else { silent.Add( feed.Billboard ); continue; }
 			}
 			if ( film is null || film.Failed ) continue;
@@ -222,122 +230,116 @@ public sealed class CatalystBillboards : IDisposable
 	// ---- sound
 
 	/// <summary>
-	/// A film's sound. It belongs to the film, and comes out of the screens: its patch linearmedia_dualmono_2speaker has two outputs,
-	/// Speaker1 and Speaker2, whose places nothing in the data sets, and is told the size of the screen each stands at. So the engine
-	/// puts them there, and every feed says it has two (NumSpeakers); that it takes the two nearest screens is our reading.
-	/// Small screens, 6 metres a side and less (36 square metres), lose their bass and half their loudness and are gone 15 metres off;
-	/// from 12 metres a side (144 square metres) on they carry 100 metres. Looked away from, most fall to a tenth.
+	/// A film's sound. It belongs to the film, and comes out of the screens: its patch has two outputs, Speaker1 and Speaker2, whose places
+	/// nothing in the data sets, and is told how large the screen is that each stands at. The game puts them at the two screens nearest
+	/// to the camera (0x1437e2190) and tells each the side of its screen in metres. The rest is the patch's, which is played as it is
+	/// (<see cref="SoundGraphVoice"/>), the recording handed to it as it goes:
+	/// the advertisements' (linearmedia_dualmono_2speaker) is gone 15 metres from a screen of 6 metres a side and less, carries some fifty metres from one of
+	/// 12 and more, and most fall to a tenth when looked away from. The news' (linearmediavip_dualmono_2speaker) is gone 20 metres from a small screen
+	/// too, but a large one is heard across the city, six decibels down in a hundred metres, with a dull echo 0.18 seconds behind it.
+	/// (Until 2026-12-25 the news went through the advertisements' patch, and all of it through the engine's occlusion: user report.)
 	/// </summary>
 	sealed class Voice
 	{
-		public Task<SoundSamples> Wave; public SoundStream[] Streams; public SoundHandle[] Handles;
-		public readonly Screen[] At = new Screen[2]; public readonly float[] Gain = new float[2], Look = [1, 1]; public readonly float[] P = new float[2], Q = new float[2];
-		public long Cursor; public float Idle; public short[] Row;
-		public float Loud => MathF.Max( Gain[0], Gain[1] );
+		public Task<SoundReel> Wave; public SoundGraphVoice Sound; public SoundStream[] Streams; public SoundHandle[] Handles;
+		public readonly Screen[] At = new Screen[2]; public readonly float[] Share = new float[2], Loud = new float[2]; public readonly double[] Rest = new double[2]; public readonly SoundObstruction[] Walls = [new(), new()];
+		public long Cursor; public float Idle; public short[][] Rows; public readonly float[] Heard = new float[SoundGraphVoice.Step]; public int Got;
 	}
 	const float Quietest = 0.002f;
-	/// <summary>
-	/// The patch's first output, for how loud a speaker is: EnableHdr off (2026-12-22), so the game's mix plays it as its Gain and its fade say,
-	/// the fade read from its MinDistance, 10 metres, on. (Before, ours: 70 dB against a level of 60 for the ambience's, times the ambience's volume.)
-	/// </summary>
-	SoundGraph.Part speaker; float speakerLoudness; bool speakerRead;
-	SoundGraph.Part Speaker { get { if ( !speakerRead ) { speakerRead = true; var g = SoundGraph.Read( fs, "me_sound/world/shared/linearmedia_dualmono_2speaker" ); (speaker, speakerLoudness) = (g?.Outputs.FirstOrDefault(), g?.Loudness ?? 0); } return speaker; } }
-	double heardAt;
+	/// <summary>A sound handed to the engine is heard this much later: what is ready ahead of it.</summary>
+	const float Ready = 0.25f;
+	/// <summary>What the engine leaves of a sound for its reverb when the distance is not its own to reckon (its ReverbTrim).</summary>
+	const float EngineReverb = 0.2f;
+	readonly Dictionary<string, SoundGraph> patches = new(); SoundShelf shelf; double heardAt;
+	SoundGraph Patch( string name ) { if ( name is null ) return null; if ( !patches.TryGetValue( name, out var g ) ) patches[name] = g = SoundGraph.Read( fs, name ) is { } read && read.Outputs.Count( o => o.Called is "Speaker1" or "Speaker2" ) == 2 && read.Outputs.Count() == 2 ? read : null; return g; }
+	static readonly uint[] Sizes = [SoundGraph.Id( "Speaker1Size" ), SoundGraph.Id( "Speaker2Size" )];
 
 	/// <summary>
-	/// Where a screen is heard from: the point of it nearest to the ear, and a little before that. From its middle the walls rule
-	/// counted the board's own box as a wall in between, and 20 metres of board as distance: all of them were too quiet (user report 2026-12-17).
+	/// Where a screen is heard from: the point of it nearest to the ear, and a little before that. From its middle 20 metres of board counted as
+	/// distance, and the board itself as a wall in between: all of them were too quiet (user report 2026-12-17). Ours; the game takes the screen's own place.
 	/// </summary>
 	static Vector3 Face( Screen s, Vector3 ear ) { var at = s.Renderer.Bounds.ClosestPoint( ear ); var d = ear - at; return d.Length < 1 ? at : at + d.Normal * MathF.Min( 0.5f * Metre, d.Length / 2 ); }
-
-	static float Scale( float x, float from, float to, float a, float b ) => a + (b - a) * Math.Clamp( (x - from) / (to - from), 0, 1 );
 
 	void Hear( CameraComponent camera, double now )
 	{
 		float passed = (float)Math.Clamp( now - heardAt, 0, 0.25 ); heardAt = now;
 		var ear = scene.GetAllComponents<AudioListener>().FirstOrDefault()?.WorldPosition ?? camera.WorldPosition; float volume = Sound ? SoundLevels.Master : 0; var mix = scene.GetSystem<FrostbiteMix>()?.Window ?? new HdrWindow();
+		Span<float> loud = stackalloc float[2];
 		foreach ( var (channel, film) in films )
 		{
-			if ( film.Feed.Wave is null || film.Mute || volume <= 0 ) { Stop( film ); continue; }
+			if ( film.Feed.Wave is null || film.Mute || volume <= 0 || Patch( film.Feed.Patch ) is not { } patch ) { Stop( film ); continue; }
 			// the two nearest screens; one that stays among them keeps its speaker
 			Screen a = null, b = null; float da = float.MaxValue, db = float.MaxValue;
 			foreach ( var s in screens ) { if ( s.Channel != channel || !s.Renderer.IsValid() ) continue; float d = Face( s, ear ).DistanceSquared( ear ); if ( d < da ) (b, db, a, da) = (a, da, s, d); else if ( d < db ) (b, db) = (s, d); }
 			if ( film.Voice is { } has && (has.At[0] == b && b is not null || has.At[1] == a) ) (a, b) = (b, a);
 
-			Span<float> wanted = stackalloc float[2];
-			for ( int k = 0; k < 2; k++ )
-			{
-				var s = k == 0 ? a : b; if ( s is null ) continue;
-				var to = s.Renderer.Bounds.Center - ear; float metres = Face( s, ear ).Distance( ear ) / Metre, large = Scale( s.Size, 6, 12, 0, 1 ); if ( metres > 99 ) continue;
-				// 1 in the middle of the view, 0 from its edge on: what ListenerFovRelativeAngle counts is a guess
-				float angle = 1 - Vector3.GetAngle( camera.WorldRotation.Forward, to ) / Math.Clamp( camera.FieldOfView / 2, 10, 80 ), look = Scale( angle, 0, 0.2f, 1 - 0.9f * film.Feed.LookAway, 1 );
-				if ( film.Voice is { } v ) look = v.Look[k] += Math.Clamp( look - v.Look[k], -0.2f * passed, passed );
-				// the game's mix: an output with EnableHdr is placed in the HDR window (not this patch's); under the window's bottom nothing is heard
-				float gain = 0;
-				if ( Speaker is { } out1 )
-				{
-					float fade = out1.Fade( metres ), level = out1.Hdr ? MathF.Max( 0, speakerLoudness + out1.Gain ) + fade : mix.Top + fade;
-					gain = !mix.Within( level ) ? 0 : out1.Hdr ? mix.Gain( level, false ) : MathF.Pow( 10, (out1.Gain + fade) / 20 );
-				}
-				wanted[k] = gain * (0.5f + 0.5f * large) * Scale( metres, 2, 15, 1, large ) * look;
-			}
+			// would it be heard: asked of a voice that is only reckoned, not played, four times a second
 			if ( film.Voice is null )
 			{
-				if ( MathF.Max( wanted[0], wanted[1] ) < Quietest * 2 ) continue;
+				if ( now < film.Asked ) continue; film.Asked = now + 0.25;
+				film.Trial ??= new( patch, shelf ??= new( fs, Background.Run ), Random.Shared, apart: true );
+				for ( int k = 0; k < 2; k++ ) { film.Trial.Spots[k].There = true; Tell( film.Trial, film.Feed, camera, ear, k, k == 0 ? a : b, 0 ); }
+				film.Trial.Weigh( loud ); if ( MathF.Max( a is null ? 0 : loud[0], b is null ? 0 : loud[1] ) < Quietest * 2 ) continue;
 				// several recordings of one length are its languages; the first is taken
-				string wave = film.Feed.Wave; film.Voice = new() { Wave = Background.Run( () => Sounds.Open( fs, wave )?.Read( 0 ) ) };
+				string wave = film.Feed.Wave; film.Voice = new() { Wave = Background.Run( () => SoundReel.Open( fs, wave, Background.Run ) ), Sound = new( patch, shelf, Random.Shared, apart: true ) { Window = mix, Level = 0.5f } }; film.Trial = null;   // half as loud and played twice as loud: with its echo on top it can be more than sixteen bits hold
 			}
-			if ( !Speak( film, film.Voice, a, b, wanted, ear, passed, volume, now ) ) Stop( film );
+			if ( !Speak( film, film.Voice, a, b, camera, ear, passed, volume, mix, now ) ) Stop( film );
 		}
 	}
 
-	bool Speak( Film film, Voice v, Screen a, Screen b, ReadOnlySpan<float> wanted, Vector3 ear, float passed, float volume, double now )
+	/// <summary>What a voice is told of the screen one of its speakers stands at.</summary>
+	static void Tell( SoundGraphVoice sound, BillboardFeed feed, CameraComponent camera, Vector3 ear, int k, Screen s, float walls )
 	{
+		// half the view's width: what the game counts the angle against is not traced
+		sound.HalfView = Math.Clamp( camera.FieldOfView / 2, 10, 80 ); sound.Given[unchecked( (uint)BillboardChannels.Away )] = feed.LookAway; if ( s is null ) return; var spot = sound.Spots[k];
+		sound.Given[Sizes[k]] = s.Size; spot.Metres = Face( s, ear ).Distance( ear ) / Metre; spot.Off = Vector3.GetAngle( camera.WorldRotation.Forward, s.Renderer.Bounds.Center - ear ); spot.Walls = walls;
+	}
+
+	bool Speak( Film film, Voice v, Screen a, Screen b, CameraComponent camera, Vector3 ear, float passed, float volume, HdrWindow mix, double now )
+	{
+		float most = 0;
 		for ( int k = 0; k < 2; k++ )
 		{
-			var s = k == 0 ? a : b; float to = s == v.At[k] ? wanted[k] : 0;   // another screen: down, across, and up again
-			v.Gain[k] += Math.Clamp( to - v.Gain[k], -3 * passed, 3 * passed ); if ( s != v.At[k] && v.Gain[k] < Quietest ) v.At[k] = s;
+			// another screen: down, across, and up again once what was made for the last one has played out
+			var s = k == 0 ? a : b; if ( s != v.At[k] && v.Share[k] <= 0 ) { v.At[k] = s; v.Sound.Spots[k].There = true; v.Walls[k].Forget(); v.Loud[k] = 0; v.Rest[k] = v.Streams is null ? 0 : now + Ready; }
+			bool on = s is not null && s == v.At[k] && now >= v.Rest[k]; v.Share[k] = Math.Clamp( v.Share[k] + (on ? 3 : -3) * passed, 0, 1 );
+			if ( v.At[k] is { } screen && screen.Renderer.IsValid() ) { v.Walls[k].Feel( scene, ear, Face( screen, ear ), now ); Tell( v.Sound, film.Feed, camera, ear, k, screen, v.Walls[k].Amount ); if ( s == screen ) most = MathF.Max( most, v.Loud[k] ); }
 		}
-		v.Idle = v.Loud < Quietest && MathF.Max( wanted[0], wanted[1] ) < Quietest ? v.Idle + passed : 0; if ( v.Idle > 2 ) return false;
 		if ( !v.Wave.IsCompleted ) return true;
-		if ( !v.Wave.IsCompletedSuccessfully || v.Wave.Result is not { Data.Length: > 0, Rate: > 0 } wave ) { film.Mute = true; return false; }
+		if ( !v.Wave.IsCompletedSuccessfully || v.Wave.Result is not { Rate: SoundGraphVoice.Rate } wave ) { film.Mute = true; return false; }   // all of the game's are 48,000 a second
 		if ( film.Seconds <= 0 ) return true;
-		int frames = wave.Data.Length / wave.Channels; long round = Math.Max( (long)(film.Seconds * wave.Rate), 1 );
-		if ( v.Streams is null ) { v.Streams = [FrostbiteStreams.Rent( wave.Rate, 1 ), FrostbiteStreams.Rent( wave.Rate, 1 )]; v.Handles = new SoundHandle[2]; v.Row = new short[wave.Rate / 8]; v.Cursor = (long)((now - film.Start) * wave.Rate); }
+		v.Idle = v.Rows is not null && most < Quietest ? v.Idle + passed : 0; if ( v.Idle > 2 ) return false;
+		long round = Math.Max( (long)(film.Seconds * wave.Rate), 1 );
+		if ( v.Streams is null ) { v.Streams = [FrostbiteStreams.Rent( wave.Rate, 1 ), FrostbiteStreams.Rent( wave.Rate, 1 )]; v.Handles = new SoundHandle[2]; v.Rows = [new short[SoundGraphVoice.Step], new short[SoundGraphVoice.Step]]; v.Cursor = (long)((now - film.Start) * wave.Rate); }
 
 		// it keeps step with the film: where the film starts over, so does the sound, however long the recording is
 		int queued = Math.Max( v.Streams[0].QueuedSampleCount, v.Streams[1].QueuedSampleCount ); long shown = (long)((now - film.Start) * wave.Rate);
-		if ( Math.Abs( v.Cursor - queued - shown ) > wave.Rate / 4 ) v.Cursor = shown + queued;
-		for ( int guard = 0; guard < 6; guard++ )
+		if ( queued == 0 || Math.Abs( v.Cursor - queued - shown ) > wave.Rate / 4 ) (v.Cursor, v.Got) = (shown + queued, 0);
+		for ( int guard = 0; guard < 30; guard++ )
 		{
-			int count = wave.Rate / 4 - v.Streams[0].QueuedSampleCount; foreach ( var s in v.Streams ) count = Math.Min( count, s.MaxWriteSampleCount );
-			count = Math.Min( count, v.Row.Length ); if ( count < 256 ) break;
-			for ( int k = 0; k < 2; k++ )
+			int room = (int)(wave.Rate * Ready) - v.Streams[0].QueuedSampleCount; foreach ( var s in v.Streams ) room = Math.Min( room, s.MaxWriteSampleCount ); if ( room < SoundGraphVoice.Step ) break;
+			// a long recording is decoded a second ahead: what is not there yet comes a frame or two later
+			while ( v.Got < SoundGraphVoice.Step )
 			{
-				// what is missing of the bass on a small screen: second order, no resonance, up to 200 hertz
-				float cut = Scale( v.At[k]?.Size ?? 12, 6, 12, 200, 0 ), w = 2 * MathF.PI * cut / wave.Rate, c = MathF.Cos( w ), alpha = MathF.Sin( w ) / MathF.Sqrt( 2 ), a0 = 1 + alpha;
-				float b0 = (1 + c) / 2 / a0, b1 = -(1 + c) / a0, a1 = -2 * c / a0, a2 = (1 - alpha) / a0, p = v.P[k], q = v.Q[k];
-				for ( int i = 0; i < count; i++ )
-				{
-					long at = v.Cursor + i; if ( film.Feed.Loop ) at %= round; float x = 0;
-					if ( at >= 0 && at < frames ) { for ( int ch = 0; ch < wave.Channels; ch++ ) x += wave.Data[at * wave.Channels + ch]; x /= wave.Channels; }
-					if ( cut > 1 ) { float y = b0 * x + p; p = b1 * x - a1 * y + q; q = b0 * x - a2 * y; x = y; }
-					v.Row[i] = (short)Math.Clamp( x, -32768, 32767 );
-				}
-				(v.P[k], v.Q[k]) = (p, q); v.Streams[k].WriteData( v.Row.AsSpan( 0, count ) );
+				long at = v.Cursor + v.Got, from = film.Feed.Loop ? (at % round + round) % round : at; int want = SoundGraphVoice.Step - v.Got; if ( film.Feed.Loop ) want = (int)Math.Min( want, round - from );
+				int got = wave.Read( from, v.Heard.AsSpan( v.Got, want ), round ); if ( got == 0 ) break; v.Got += got;
 			}
-			v.Cursor += count;
+			if ( v.Got < SoundGraphVoice.Step ) break;
+			v.Sound.Fed = v.Heard; v.Sound.Read( v.Rows, SoundGraphVoice.Step ); for ( int k = 0; k < 2; k++ ) v.Streams[k].WriteData( v.Rows[k] ); v.Cursor += SoundGraphVoice.Step; v.Got = 0;
 		}
+		v.Sound.Loudness( v.Loud );
 		for ( int k = 0; k < 2; k++ )
 		{
 			if ( v.Handles[k] is null )
 			{
 				v.Handles[k] = v.Streams[k].Play( 0 ); if ( v.Handles[k] is not { } fresh ) return false;
-				fresh.DistanceAttenuation = false; fresh.ReverbEnabled = false; fresh.AirAbsorption = false; fresh.DopplerScale = 0; fresh.OcclusionEnabled = true;   // HFDampingObstruction
+				// distance, walls and echo are the patch's; the room it is in is the engine's, fed as much as the patch says
+				fresh.DistanceAttenuation = false; fresh.Distance = 100000; fresh.AirAbsorption = false; fresh.DopplerScale = 0; fresh.OcclusionEnabled = false; fresh.ReverbEnabled = true;
 			}
-			var handle = v.Handles[k]; if ( !handle.IsValid() || handle.IsStopped ) return false;
+			var handle = v.Handles[k]; if ( !handle.IsValid() || handle.IsStopped ) return false; var spot = v.Sound.Spots[k];
 			if ( v.At[k] is { } screen && screen.Renderer.IsValid() ) handle.Position = Face( screen, ear ); else handle.Position = ear;
-			handle.SpacialBlend = Math.Clamp( handle.Position.Distance( ear ) / Metre / 2, 0, 1 ); handle.Volume = MathF.Min( v.Gain[k], 4 ) * volume;
+			// under the window's bottom nothing is heard
+			handle.SpacialBlend = Math.Clamp( handle.Position.Distance( ear ) / Metre / 2, 0, 1 ); handle.Reverb = spot.Output.ReverbSend( spot.Metres ) / EngineReverb; handle.Volume = mix.Within( mix.Top + spot.Output.Fade( spot.Metres ) ) ? v.Share[k] * volume * 2 : 0;
 		}
 		return true;
 	}

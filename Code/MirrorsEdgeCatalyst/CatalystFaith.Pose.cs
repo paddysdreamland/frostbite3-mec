@@ -46,7 +46,7 @@ sealed class FaithBlendSpace
 			CyclesToPlay = Math.Max( 1, c.Int( "NumCyclesToPlay" ) ),
 			At = new Vector2[items.Length], Clip = new string[items.Length], Cycles = new int[items.Length], Sequence = new string[items.Length],
 		};
-		if ( p.Find( c.Guid( "MasterControllerAsset" ) ) is { Valid: true } mw && p.Find( mw.Guid( "SubjectControllerAsset" ) ) is { Valid: true } ms && ms.TypeName == "SequenceContainerAsset" ) s.Master = ms.String( "__name" );
+		if ( p.Find( c.Guid( "MasterControllerAsset" ) ) is { Valid: true } mw && p.Find( mw.Guid( "SubjectControllerAsset" ) ) is { Valid: true } ms && ms.TypeName == "SequenceContainerAsset" ) { s.Master = ms.String( "__name" ); s.MasterCycles = Math.Max( 1, mw.Int( "NumCycles" ) ); }
 		if ( p.Find( c.Guid( "MasterControllerAsset" ) ) is { Valid: true } mw2 && p.Find( mw2.Guid( "SubjectControllerAsset" ) ) is { Valid: true } mc2 && mc2.TypeName == "ClipControllerAsset" ) { s.MasterClip = mc2.String( "__name" ); s.MasterCycles = Math.Max( 1, mw2.Int( "NumCycles" ) ); }
 		for ( int i = 0; i < items.Length; i++ )
 		{
@@ -185,6 +185,8 @@ sealed class FaithSequence
 	/// spline. ClimbSystem.Ledge.AlignmentWeight in the hang climbs (HangClimb64UpLeftSeq: 0 -> 1 over ticks 0..17, then 1 to 27).
 	/// </summary>
 	public readonly List<(string State, float From, float To, float Value, byte[] Spline)> Floats = new();
+	/// <summary>Its TrajectoryRotationTag's TimeTilAlign (seconds): her trajectory's up goes to Floor.Normal over it (all five in the data do, kept up to date each tick).</summary>
+	public float? Tilt;
 	/// <summary>A FloatGameStateTag's ResetOnLeave (its GameStateTagAsset base) by state: what its window's end does to the state (0x142b5fb30):
 	/// 1 = the state's default, 2 = the value from before the window began (saved at its start, 0x142b5f850), 0 = the window's own last value.</summary>
 	public readonly Dictionary<string, int> FloatLeaves = new();
@@ -299,6 +301,14 @@ sealed class FaithSequence
 		var q = new FaithSequence { Name = name, Ticks = ticks }; Tags( p, n, q ); return q;
 	}
 
+	/// <summary>A table row that is a clip by itself (a ClipControllerAsset: UncontrolledSlideStart): NumTicks long, TimeScale clip frames a tick.</summary>
+	public static FaithSequence ReadClip( AntPackage p, string name )
+	{
+		var c = p.Find( "ClipControllerAsset", name ); if ( !c.Valid || c.Float( "NumTicks" ) <= 0 ) return null; float scale = c.Float( "TimeScale" ); if ( scale <= 0 ) scale = 0.5f;
+		var q = new FaithSequence { Name = name, Ticks = c.Float( "NumTicks" ), Cuts = new() { new ClipCut { Sequence = name, Clip = name, From = 0, To = c.Float( "NumTicks" ) * scale, Scale = scale * 2 } } };
+		Tags( p, c, q ); return q;
+	}
+
 	/// <summary>A state-flow node's own tags (the Slide nodes' camera constraints): as a sequence that never ends.</summary>
 	public static FaithSequence ReadNode( AntPackage p, string node )
 	{
@@ -322,15 +332,25 @@ sealed class FaithSequence
 			{
 				case "DriverTag":
 					var d = p.Find( tag.Guid( "DriverAsset" ) ); if ( !d.Valid ) break;
-					// "|crouch": a CollisionDriver with UseCrouchCollision (AnimationCrouchCollisionDriver: the rolls collide crouched)
-					string crouch = d.TypeName == "CollisionDriverAsset" && d.Int( "UseCrouchCollision" ) != 0 ? "|crouch" : "";
+					// "|crouch": a CollisionDriver with UseCrouchCollision (AnimationCrouchCollisionDriver: the rolls collide crouched), a walking driver's
+					// base the same (CrouchWalkDriver: the late crouch landings)
+					var collides = d; if ( d.TypeName == "WalkingDriverAsset" ) while ( collides.Valid && collides.TypeName != "CollisionDriverAsset" ) collides = collides.Base;
+					string crouch = collides.Valid && collides.TypeName == "CollisionDriverAsset" && collides.Int( "UseCrouchCollision" ) != 0 ? "|crouch" : "";
 					string railId = FaithRailDriver.Note( p, d ); // the ladder / pipe drivers: their settings, under name@id
-					q.Drivers.Add( new( at, lasts <= 0 && (flags & 128) != 0 ? q.Ticks : at + lasts, d.TypeName + ":" + d.String( "__name" ) + crouch + railId ) );
+					q.Drivers.Add( new( at, lasts <= 0 && (flags & 128) != 0 ? q.Ticks : at + lasts, (d.TypeName == "SwingJumpDriverAsset" ? "FallingDriverAsset" : d.TypeName) + ":" + d.String( "__name" ) + crouch + railId ) );
 					break;
 					// the spline drivers as tags themselves (the ladder and pipe sequences' "Tag Instance"s; only there): like the dash drivers, one
 					// without a length runs to its sequence's end
 					case "IntoSplineDriverAsset" or "FollowSplineDriverAsset":
 						q.Drivers.Add( new( at, lasts > 0 ? at + lasts : q.Ticks, tag.TypeName + ":" + tag.String( "__name" ) + FaithRailDriver.Note( p, tag ) ) ); break;
+				// the corner swings' SwingAroundAlignDriver, a tag itself without a length: to its sequence's end, as the dash and vault drivers
+				case "WarpTrajectoryDriverAsset": q.Drivers.Add( new( at, lasts > 0 ? at + lasts : q.Ticks, tag.TypeName + ":" + tag.String( "__name" ) ) ); break;
+				// a walking driver as a tag itself (the late crouch landings, two backwards exits off a line): over the whole sequence, and under a DriverTag's
+				// while that is open - it is made when the sequence starts (0x142cf7220), the DriverTag's when its window opens (0x142ce2440), a tick runs
+				// them in that order and a walking driver sets her move, it does not add to it (0x142f3d880): the last one counts
+				case "WalkingDriverAsset": q.Drivers.Insert( 0, new( at, lasts > 0 ? at + lasts : q.Ticks, "WalkingDriverAsset:" + FaithDrivers.WalkingLike( p, tag ) ) ); break;
+				// the bars' jumps: the falling drivers as tags themselves, the same
+				case "FallingDriverAsset" or "SwingJumpDriverAsset": q.Drivers.Add( new( at, lasts > 0 ? at + lasts : q.Ticks, "FallingDriverAsset:" + tag.String( "__name" ) ) ); break;
 				// the dash drivers are tags themselves in the dashes' sequences and the DashBackExit node (as the VaultDriverAsset)
 				case "DashDriverAsset":
 				{
@@ -343,6 +363,7 @@ sealed class FaithSequence
 					q.Dash = (tag.Int( "Direction" ), tag.Float( "DashStartSpeed" ), tag.Float( "DashEndSpeed" ), tag.Float( "AngleSpeed" ), tag.Float( "MaximumAngleOffset" ), Named( Ref( "StopAtLedgeEnabled" ) ) == "Constant.True", at, dEnd);
 					q.Drivers.Add( new( at, dEnd, "DashDriverAsset:" + tag.String( "__name" ) ) ); break;
 				}
+				case "TrajectoryRotationTag": q.Tilt = tag.Float( "TimeTilAlign" ); break;
 				case "LookAtTag":
 				{
 					int ticks = tag.Int( "TicksToReachTarget" ); if ( ticks == 0 ) ticks = (int)tag.Float( "TicksToReachTarget" );
@@ -389,6 +410,7 @@ sealed class FaithSequence
 					if ( Named( value ) == "Character.Weight.CameraAim" && tag.Int( "Mode" ) == 1 ) q.CameraAim = (at, tag.Float( "Value" ), raw);
 					q.Floats.Add( (Named( value ), at, to, tag.Float( "Value" ), tag.Int( "Mode" ) == 1 ? raw : null) );
 					break;
+				case "MovementImpactTagAsset" when tag.Int( "TriggerSound" ) == 0: break;   // for an effect or a decal alone (the slides' dust)
 				case "MovementImpactTagAsset": q.Marks.Add( (at, lasts > 0 ? at + lasts : at, tag.Int( "ImpactId" ), true) ); break;
 				case "FbTagAsset": q.Marks.Add( (at, lasts > 0 ? at + lasts : lasts <= 0 && (flags & 128) != 0 ? q.Ticks : at, tag.Int( "FbTagId" ), false) ); break;
 				case "IntegerGameStateTag":
@@ -412,13 +434,14 @@ sealed class FaithSequence
 sealed class FaithSequenceLine
 {
 	public float[] X; public string[] Sequence; public float XInc, XDec; public string Master;
-	public static FaithSequenceLine Read( AntPackage p, string controller )
+	/// <summary>Along the space's X; along its Y where <paramref name="up"/> says so (UncontrolledSlideBlendSpace: all its items at x 0).</summary>
+	public static FaithSequenceLine Read( AntPackage p, string controller, bool up = false )
 	{
 		var c = p.Find( "SignalBlendSpaceControllerAsset", controller ); if ( !c.Valid ) return null;
 		string master = p.Find( c.Guid( "MasterControllerAsset" ) ) is { Valid: true } mc ? (mc.TypeName == "SequenceContainerAsset" ? mc.String( "__name" ) : p.Find( mc.Guid( "SubjectControllerAsset" ) ) is { Valid: true } ms ? ms.String( "__name" ) : null) : null;
 		var bs = p.Find( c.Guid( "SubjectControllerAsset" ) ); if ( !bs.Valid ) return null;
-		var items = bs.Struct( "VoronoiDiagram" ).Items( "Items" ).Select( i => (X: i.Struct( "Position" ).Float( "x" ), S: p.Find( i.Guid( "BlendAsset" ) ) is { Valid: true } a ? a.String( "__name" ) : null) ).Where( i => i.S is not null ).OrderBy( i => i.X ).ToArray();
-		return new FaithSequenceLine { X = items.Select( i => i.X ).ToArray(), Sequence = items.Select( i => i.S ).ToArray(), XInc = c.Float( "SignalXMaxInc" ), XDec = c.Float( "SignalXMaxDec" ), Master = master };
+		var items = bs.Struct( "VoronoiDiagram" ).Items( "Items" ).Select( i => (X: i.Struct( "Position" ).Float( up ? "y" : "x" ), S: p.Find( i.Guid( "BlendAsset" ) ) is { Valid: true } a ? a.String( "__name" ) : null) ).Where( i => i.S is not null ).OrderBy( i => i.X ).ToArray();
+		return new FaithSequenceLine { X = items.Select( i => i.X ).ToArray(), Sequence = items.Select( i => i.S ).ToArray(), XInc = c.Float( up ? "SignalYMaxInc" : "SignalXMaxInc" ), XDec = c.Float( up ? "SignalYMaxDec" : "SignalXMaxDec" ), Master = master };
 	}
 	public float[] Weights( float x )
 	{
@@ -444,11 +467,26 @@ static class FaithPoses
 	public static string[] Bones; public static int[] Parents;
 	static bool loading;
 	/// <summary>What a load reads; a code reload keeps the static tables of an older one, so a newer version reads again.</summary>
-	const int Version = 56; static int loaded;
+	const int Version = 70; static int loaded;
+	/// <summary>2026-12-25 (new statics, for the reload): the zip lines (CatalystFaith.Zipline.cs) and the Fall node's table.</summary>
+	public static readonly string[] ZipSequences = { "ZiplineStartSeq", "ZiplineIntoWall", "ZiplineStart180LeftSeq", "ZiplineStart180RightSeq" };
+	public static readonly string[] GameNodesZip = { "IntoZipline Node", "Zipline Node", "ZiplineIntoWall Node", "IntoZipLineTurn180 Node" };
+	public static readonly string[] ZipLines = { "ZiplineBlendSpace" };
+	public static readonly string[] FallTables = { "MovementSystem.FallDatabase" };
+	public const string ZipSwing = "ZipLineSwing";
 	/// <summary>2026-12-22 (new statics, for the reload): the Slide BoostOut node's sequence, the CrouchJump node's chooser's sequences
 	/// (CrouchJumpStillChooser), the Ladder and Pipe state-flow nodes themselves (their own tags, for the sound logic's CurrentMove).</summary>
 	public static readonly string[] BoostAndCrouchJump = { "SlideBoostOutSeq", "CrouchJump", "CrouchJumpStillSeq", "CrouchJumpNoStandSeq" };
+	/// <summary>Swinging round a corner by its pole (CatalystFaith.CornerSwing.cs).</summary>
+	public static readonly string[] CornerSwings = { "SwingAroundCornerLeft90Seq", "SwingAroundCornerRight90Seq" };
+	public static readonly string[] GameNodesCornerSwing = { "SwingAroundCornerLeft Node", "SwingAroundCornerRight Node" };
 	public static readonly string[] GameNodesRailParents = { "Ladder Stateflow Node", "Pipe Stateflow Node" };
+	/// <summary>2026-12-24 (new statics, for the reload): the uncontrolled slide's tables, blend space and nodes (CatalystFaith.UncontrolledSlide.cs).</summary>
+	public static readonly string[] SlipTables = { "UncontrolleSlideStartDatabase", "UncontrolledSlideEndDatabase" };   // the first is spelled so in the game
+	public static readonly string[] SlipLines = { "UncontrolledSlideBlendSpace" };
+	public static readonly string[] GameNodesSlip = { "UncontrolledSlideStart Node", "UncontrolledSlide Node", "UncontrolledSlideEnd Node" };
+	/// <summary>Her PamplonaFeature's DefaultTrajectoryRotationTimeToAlign (seconds).</summary>
+	public static float TiltBack = 0.5f;
 	/// <summary>Vault rows whose subject is a random chooser: the entries' sequences (as kept in the sequences) and weights. A new static, for the reload.</summary>
 	static Dictionary<string, (string Sequence, float Weight)[]> randomRows;
 
@@ -468,6 +506,8 @@ static class FaithPoses
 	public static readonly string[] Slides = { "CrouchSlideSeq", "CrouchSlideEndSeq", "CrouchSlideToCrouchSeq", "RollPrepareSeq", "CrouchToStandSeq" };
 	/// <summary>The crouch's way in and out (StandToCrouch / CrouchToStand nodes): their Character.Weight.SwanNeck tags (a new field, for the reload).</summary>
 	public static readonly string[] NeckSequences = { "StandToCrouchSeq", "CrouchToStandSeq" };
+	/// <summary>The crouch walk's master (BlendSpaceCrouchLoco, UseMasterControllerForTags): her hands' marks, whichever way she goes.</summary>
+	public static readonly string[] CrouchMasters = { "CrouchFwdSeq" };
 	/// <summary>The state-flow nodes the mount's states stand for, whose own tags it reads (CurrentMove, EnableMovementEventTags ...): a new field, for the reload.</summary>
 	public static readonly string[] GameNodes = { "Locomotion Stateflow Node", "Stand Stateflow Node", "Fwd Node", "FwdLeft Node", "FwdRight Node", "Bwd Node", "Jump Node", "Fall Node",
 		"JumpFromSplineOrHang Node", "HeavyLanding Node", "SkillRoll Node", "SkillRollFast Node", "Slide Start Node", "Slide Node", "Crouch Node", "CrouchWalk Node", "Vault Node",
@@ -578,6 +618,9 @@ static class FaithPoses
 	public static FaithSequence SlideStartNode, SlideNode, HangNode, JumpFromHangNode;
 	/// <summary>FaithMainLayer's landing additive (weight Character.Landing.Impact, mask HardLanding = the Camera dof only) and the Fall node's blend space.</summary>
 	public static readonly string[] Lines = { "FallToDeathBlendspace", "LandAddBlendSpace", "FallBlendSpace", "HangIdleSwitchRightToLeft_BlendSpace", "HangIdleSwitchLeftToRight_BlendSpace" };
+	/// <summary>The Faith.Bar flow: the swings, monkey bars and balance beams (CatalystFaith.Bars.cs), and the node that holds it.</summary>
+	public static FaithFlow Bars { get { lock ( gate ) return bars; } }
+	static FaithFlow bars; public const string BarNode = "Bar Stateflow Node";
 	public static AntChoices Table( string name ) { lock ( gate ) return tables?.GetValueOrDefault( name ); }
 	/// <summary>The landing tables the LandConduit's nodes play from: HeavyLanding, SkillRoll (SoftLandingDatabase), SkillRollFast.</summary>
 	public static readonly string[] Tables = { "MovementSystem.LandHardDatabase", "SoftLandingDatabase", "SkillRollFastDatabase", "MovementSystem.JumpDatabase", "WallrunDatabase", "MovementSystem.VaultDatabase", "MovementSystem.IntoHangDatabase", "MovementSystem.HangHeaveUpDatabase", "MovementSystem.JumpFromSplineDatabase" };
@@ -608,14 +651,21 @@ static class FaithPoses
 				try { FaithDrivers.Read( fs, package ); } catch ( Exception e ) { Log.Warning( $"Faith: drivers not read: {e.Message}" ); } // again, for settings a code reload left empty
 				var sp = new Dictionary<string, FaithBlendSpace>(); foreach ( var n in Nodes.Concat( Climbs ).Concat( CornerSpaces ).Concat( DashSpaces ).Concat( RailSpaces ) ) if ( FaithBlendSpace.Read( package, n ) is { } s ) sp[n] = s;
 				foreach ( var n in HangSpaces ) if ( FaithBlendSpace.ReadSignal( package, n ) is { } hs ) sp[n] = hs;
-FaithRailDriver.Clear();
-				var tb = new Dictionary<string, AntChoices>(); foreach ( var t in Tables.Concat( ClimbTables ).Concat( FreeTables ).Concat( MissTables ).Concat( WallTables2 ).Concat( RailTables ) ) if ( AntChoices.Read( package, t ) is { } c ) tb[t] = c;
+				// the bars: the Faith.Bar flow, and whatever its nodes play (CatalystFaith.Bars.cs)
+				var bar = FaithFlow.Read( package, "Faith.Bar" ); var barPlays = bar?.Played.Where( x => x.Name is not null ).ToArray() ?? Array.Empty<FaithFlow.Play>(); string[] Barred( FaithFlow.Plays kind ) => barPlays.Where( x => x.Kind == kind ).Select( x => x.Name ).Distinct().ToArray();
+				foreach ( var n in Barred( FaithFlow.Plays.Space ) ) if ( FaithBlendSpace.Read( package, n ) is { } bs ) sp.TryAdd( n, bs );
+				foreach ( var n in Barred( FaithFlow.Plays.SignalSpace ) ) if ( FaithBlendSpace.ReadSignal( package, n ) is { } bs ) sp.TryAdd( n, bs );
+				var barSeqs = Barred( FaithFlow.Plays.Space ).Select( n => sp.GetValueOrDefault( n ) ).Where( s => s is not null ).SelectMany( s => s.Sequence.Append( s.Master ) ).Where( n => n is not null ).Concat( Barred( FaithFlow.Plays.Sequence ) ).Distinct().ToArray();
+				FaithRailDriver.Clear();
+				var tb = new Dictionary<string, AntChoices>(); foreach ( var t in Tables.Concat( ClimbTables ).Concat( FreeTables ).Concat( MissTables ).Concat( WallTables2 ).Concat( RailTables ).Concat( SlipTables ).Concat( FallTables ).Concat( Barred( FaithFlow.Plays.Table ) ) ) if ( AntChoices.Read( package, t ) is { } c ) tb[t] = c;
 				var sq = new Dictionary<string, FaithSequence>(); var ch = new Dictionary<string, (float, string)[]>(); var rr = new Dictionary<string, (string, float)[]>();
 				var ln = new Dictionary<string, FaithSequenceLine>(); foreach ( var n in Lines ) if ( FaithSequenceLine.Read( package, n ) is { } l ) ln[n] = l;
-				foreach ( var n in CornerLines.Concat( RailLines ) ) if ( FaithSequenceLine.Read( package, n ) is { } l2 ) ln[n] = l2;
+				foreach ( var n in CornerLines.Concat( RailLines ).Concat( ZipLines ) ) if ( FaithSequenceLine.Read( package, n ) is { } l2 ) ln[n] = l2;
+				foreach ( var n in SlipLines ) if ( FaithSequenceLine.Read( package, n, up: true ) is { } l3 ) ln[n] = l3;
+				foreach ( var n in SlipTables.Take( 1 ).SelectMany( t => tb.GetValueOrDefault( t )?.Rows ?? new() ).Select( r => r.Sequence ).Distinct() ) if ( FaithSequence.ReadClip( package, n ) is { } cq ) sq[n] = cq;
 				var climbSeqs = Climbs.Concat( CornerSpaces ).Concat( RailSpaces ).Select( n => sp.GetValueOrDefault( n ) ).Where( s => s is not null ).SelectMany( s => s.Sequence.Append( s.Master ) ).Where( n => n is not null )
-					.Concat( RailSequences ).Concat( RailLines.Select( n => ln.GetValueOrDefault( n )?.Master ).Where( n => n is not null ) );
-				foreach ( var n in ln.Values.SelectMany( l => l.Sequence ).Concat( Slides ).Concat( BoostAndCrouchJump ).Concat( NeckSequences ).Concat( SpringboardSequences ).Concat( CoilSequences ).Concat( DashSequences ).Concat( QuickTurnSequences ).Concat( DeathFallSequences ).Concat( Walls ).Concat( WallMoveSequences ).Concat( climbSeqs ).Concat( FreeSequences ).Concat( CornerLines.Select( n => ln.GetValueOrDefault( n )?.Master ).Where( n => n is not null ) ).Distinct() ) if ( FaithSequence.Read( package, n ) is { Cuts.Count: > 0 } q0 ) sq[n] = q0;
+					.Concat( RailSequences ).Concat( CornerSwings ).Concat( ZipSequences ).Concat( barSeqs ).Concat( RailLines.Concat( SlipLines ).Select( n => ln.GetValueOrDefault( n )?.Master ).Where( n => n is not null ) );
+				foreach ( var n in ln.Values.SelectMany( l => l.Sequence ).Concat( Slides ).Concat( BoostAndCrouchJump ).Concat( NeckSequences ).Concat( CrouchMasters ).Concat( SpringboardSequences ).Concat( CoilSequences ).Concat( DashSequences ).Concat( QuickTurnSequences ).Concat( DeathFallSequences ).Concat( Walls ).Concat( WallMoveSequences ).Concat( climbSeqs ).Concat( FreeSequences ).Concat( CornerLines.Select( n => ln.GetValueOrDefault( n )?.Master ).Where( n => n is not null ) ).Distinct() ) if ( FaithSequence.Read( package, n ) is { Cuts.Count: > 0 } q0 ) sq[n] = q0;
 				foreach ( var n in tb.Values.SelectMany( t => t.Rows ).Select( r => r.Sequence ).Distinct() )
 				{
 					if ( sq.ContainsKey( n ) ) continue;
@@ -642,6 +692,15 @@ FaithRailDriver.Clear();
 					}
 					if ( FaithSequence.Read( package, n ) is { Cuts.Count: > 0 } q ) { sq[n] = q; continue; }
 					if ( FaithSequence.ReadMirrored( package, n ) is { Cuts.Count: > 0 } mq ) { sq[n] = mq; continue; }
+					// a row that is a blend array of whole sequences by a speed (IntoBalanceLandBlendArray over Character.MovingSpeedXZ: 0.1 m/s IntoBalanceLandSeq,
+					// 0.24 IntoBalanceLandFwdSeq): taken as the one nearest the speed (the narrow mixture between them, and that its master is always the
+					// second one, left out)
+					if ( package.Find( "SignalBlendArrayControllerAsset", n ) is { Valid: true } sba )
+					{
+						var parts = package.Find( sba.Guid( "BlendArray" ) ).Inside( "Items" ).Select( i => (i.Float( "X" ), package.Find( i.Guid( "Clip" ) ) is { Valid: true, TypeName: "SequenceContainerAsset" } ps ? ps.String( "__name" ) : null) ).Where( i => i.Item2 is not null ).ToArray();
+						foreach ( var (_, s3) in parts ) if ( !sq.ContainsKey( s3 ) && FaithSequence.Read( package, s3 ) is { Cuts.Count: > 0 } q3 ) sq[s3] = q3;
+						if ( parts.Length > 0 ) ch[n] = parts; continue;
+					}
 					var c = package.Find( "ChooserControllerAsset", n ); if ( !c.Valid ) continue;
 					var entries = c.Guids( "EntryAssetList" ).Select( package.Find ).Where( e => e.Valid ).Select( e => (e.Float( "Threshold" ), e.Base.Valid ? package.Find( e.Base.Guid( "ControllerAsset" ) ).String( "__name" ) : null) ).Where( e => e.Item2 is not null ).ToArray();
 					ch[n] = entries; foreach ( var (_, s2) in entries ) if ( !sq.ContainsKey( s2 ) && (FaithSequence.Read( package, s2 ) ?? FaithSequence.ReadMirrored( package, s2 )) is { Cuts.Count: > 0 } q2 ) sq[s2] = q2;
@@ -649,7 +708,7 @@ FaithRailDriver.Clear();
 				// the missed attacks' integer choosers (PamIntegerChooserPolicy), their sequences mirrored as their MirrorControllers say
 				var ic = new Dictionary<string, FaithIntChooser>();
 				foreach ( var t in MissTables ) if ( tb.GetValueOrDefault( t ) is { } tt ) foreach ( var r in tt.Rows.Select( r => r.Sequence ).Distinct() ) if ( FaithIntChooser.Read( package, r, sq ) is { } ich ) ic[r] = ich;
-				var mt = new Dictionary<string, FaithSequence>(); foreach ( var mc in LocoMasters ) if ( FaithSequence.ReadController( package, "ClipControllerAsset", mc, Math.Max( 1, package.Find( "ClipControllerAsset", mc ).Int( "NumTicks" ) ) ) is { } mtq ) mt[mc] = mtq;
+				var mt = new Dictionary<string, FaithSequence>(); foreach ( var mc in LocoMasters ) if ( FaithSequence.ReadController( package, "ClipControllerAsset", mc, Math.Max( 1, package.Find( "ClipControllerAsset", mc ).Float( "NumTicks" ) ) ) is { } mtq ) mt[mc] = mtq;
 				// the melee pairs (COMBAT_MAP 2b/2c): every one the three melee tables come to, Faith's half as "{key}_Slave"
 				var roots = AntPick.ReadRoots( package ); var mp = new Dictionary<string, AntPair>(); var antClips = new Dictionary<(string, string), AntClip>();
 				AntClip PairClip( string n, string rig ) { if ( !antClips.TryGetValue( (n, rig), out var c ) ) antClips[(n, rig)] = c = AntClip.Read( package, n, rig ); return c; }
@@ -658,12 +717,31 @@ FaithRailDriver.Clear();
 					var ci = package.Find( "CharacterInteractionControllerAsset", pn ); if ( AntPair.Read( package, ci, PairClip ) is not { } ap ) continue;
 					if ( FaithSequence.ReadActor( package, package.Find( ci.Guids( "SlaveControllerAsset" )[0] ), ap.Key + "_Slave" ) is { } half ) { sq[ap.Key + "_Slave"] = half; mp[pn] = ap; }
 				}
+				// the doors' pairs: read with what the doors themselves need, her halves here
+				foreach ( var move in PamAntDrivenMeshPartsEntity.Read( host, package, PairClip )?.Moves.Values.Where( m => m.Pair is not null ) ?? [] )
+					if ( FaithSequence.ReadActor( package, package.Find( package.Find( "CharacterInteractionControllerAsset", move.Name ).Guids( "SlaveControllerAsset" )[0] ), move.Pair.Key + "_Slave" ) is { } half ) sq[move.Pair.Key + "_Slave"] = half;
 				// the wall-climb's 180 turn and shifts: their trajectory per tick (AntSequences.TrajectoryAt, as a pair's path)
-				foreach ( var n in WallMoveSequences.Concat( RailSequences ).Concat( RailLines.Select( n => ln.GetValueOrDefault( n )?.Master ).Where( n => n is not null ) ).Concat( RailSpaces.Select( n => sp.GetValueOrDefault( n )?.Master ).Where( n => n is not null ) ).Distinct() )
+				var barRows = Barred( FaithFlow.Plays.Table ).SelectMany( t => tb.GetValueOrDefault( t )?.Rows ?? new() ).Select( r => r.Sequence ).SelectMany( n => ch.TryGetValue( n, out var e ) ? e.Select( x => x.Item2 ) : new[] { n } );
+				var onBar = barSeqs.Concat( barRows ).ToHashSet();
+				// on a bar only the motion of each piece counts: where the next clip begins elsewhere than the last one ended, the way goes on from there
+				void Join( (float X, float Y, float Z, float Facing)[] path, List<ClipCut> cuts )
+				{
+					var starts = cuts.Select( c => c.At * 2 ).Where( a => a > 0.01f ).OrderBy( a => a ).ToList(); if ( starts.Count == 0 ) return;
+					var raw = path.ToArray();
+					for ( int t = 1; t < path.Length; t++ )
+					{
+						var (from, to) = (raw[t - 1], raw[t]);
+						if ( starts.Any( a => a > t - 1 + 0.01f && a <= t + 0.01f ) ) from = t + 1 < raw.Length ? (2 * to.X - raw[t + 1].X, 2 * to.Y - raw[t + 1].Y, 2 * to.Z - raw[t + 1].Z, 2 * to.Facing - raw[t + 1].Facing) : to;
+						float turn = path[t - 1].Facing - from.Facing, a = turn * MathF.PI / 180, dx = to.X - from.X, dy = to.Y - from.Y;
+						path[t] = (path[t - 1].X + dx * MathF.Cos( a ) - dy * MathF.Sin( a ), path[t - 1].Y + dx * MathF.Sin( a ) + dy * MathF.Cos( a ), path[t - 1].Z + to.Z - from.Z, to.Facing + turn);
+					}
+				}
+				foreach ( var n in WallMoveSequences.Concat( RailSequences ).Concat( CornerSwings ).Concat( ZipSequences ).Concat( barSeqs ).Concat( barRows ).Concat( RailLines.Select( n => ln.GetValueOrDefault( n )?.Master ).Where( n => n is not null ) ).Concat( RailSpaces.Select( n => sp.GetValueOrDefault( n )?.Master ).Where( n => n is not null ) ).Distinct() )
 					if ( sq.GetValueOrDefault( n ) is { } wq )
 					{
 						var wcuts = AntSequences.CutsOf( package, n ); int wn = Math.Max( 2, (int)MathF.Ceiling( wq.Ticks ) + 1 ); var path = new (float, float, float, float)[wn];
 						for ( int t = 0; t < wn; t++ ) if ( AntSequences.TrajectoryAt( wcuts, t, c => PairClip( c, "Faith" ) ) is { } at ) path[t] = (at.Position.X, at.Position.Y, at.Position.Z, at.Yaw + 90);
+						if ( onBar.Contains( n ) ) Join( path, wcuts );
 						wq.Path = path;
 					}
 				var ar = new Dictionary<string, FaithBlendArray>(); foreach ( var n in StandTurnArrays ) if ( FaithBlendArray.Read( package, n ) is { } ba ) ar[n] = ba;
@@ -691,7 +769,7 @@ FaithRailDriver.Clear();
 					foreach ( var c in read.Values ) foreach ( var f in c.Frames ) { if ( trajectory >= 0 && trajectory < f.Length ) f[trajectory] = master.Frames[0][trajectory]; if ( reference >= 0 && reference < f.Length ) f[reference] = master.Frames[0][reference]; }
 				// StandSwanNeck: Neck, Neck1 and Head bent forward, CameraJoint 19.5 cm ahead and 2.7 cm down (the game's frame) at its last frame
 				// the hang / ladder / pipe idles' additive layers (CatalystFaith.Additive.cs)
-				try { FaithAdditive.Read( package, skeleton.Bones ); } catch ( Exception e ) { Log.Warning( $"Faith: additive layers not read: {e.Message}" ); }
+				try { FaithAdditive.Read( package, skeleton.Bones ); FaithAdditive.ReadNamed( package, skeleton.Bones, barPlays.Select( x => x.Mask ), barPlays.Where( x => x.Additive && x.Kind == FaithFlow.Plays.Clip ).Select( x => x.Name ).Append( ZipSwing ) ); } catch ( Exception e ) { Log.Warning( $"Faith: additive layers not read: {e.Message}" ); }
 				Transform?[] swan = null;
 				if ( AntClip.Read( package, "StandSwanNeck", "Faith" ) is { Frames: > 0 } sw )
 				{
@@ -703,7 +781,9 @@ FaithRailDriver.Clear();
 						swan[b] = CatalystLevel.ToTransform( dm ).WithScale( 1 );
 					}
 				}
-				var nt = new Dictionary<string, FaithSequence>(); foreach ( var n in GameNodes.Concat( GameNodesMore ).Concat( GameNodesCoil ).Concat( GameNodesDash ).Concat( GameNodesQuickTurn ).Concat( GameNodesMiss ).Concat( GameNodesWall ).Concat( GameNodesRail ).Concat( GameNodesRailParents ) ) if ( FaithSequence.ReadNode( package, n ) is { } nq ) nt[n] = nq;
+				var nt = new Dictionary<string, FaithSequence>(); foreach ( var n in GameNodes.Concat( GameNodesMore ).Concat( GameNodesCoil ).Concat( GameNodesDash ).Concat( GameNodesQuickTurn ).Concat( GameNodesMiss ).Concat( GameNodesWall ).Concat( GameNodesRail ).Concat( GameNodesRailParents ).Concat( GameNodesSlip ).Concat( GameNodesCornerSwing ).Concat( GameNodesZip ) ) if ( FaithSequence.ReadNode( package, n ) is { } nq ) nt[n] = nq;
+				if ( FaithSequence.ReadNode( package, BarNode ) is { } barOuter ) nt[BarNode] = barOuter;
+				foreach ( var n in bar?.Nodes ?? new() ) if ( FaithSequence.ReadNode( package, n.Key ) is { } bn ) nt.TryAdd( n.Name, bn );
 				// the Shift speed run's master clip (ShiftFwdRunLayer's SyncPoint blend space, MasterLength 28): its windows and its own DashDriver
 				if ( FaithSequence.ReadController( package, "ClipControllerAsset", "Shift_Loco_Jog_Fwd", 28 ) is { } shiftMaster ) sq["Shift_Loco_Jog_Fwd"] = shiftMaster;
 				// the sound logic's game states, by the ids its Read / Write entries hold
@@ -720,7 +800,8 @@ FaithRailDriver.Clear();
 				var slideStart = FaithSequence.ReadNode( package, "Slide Start Node" ); var slideNode = FaithSequence.ReadNode( package, "Slide Node" );
 				var hangNode = FaithSequence.ReadNode( package, "Hang Node" ); var jumpFromHang = FaithSequence.ReadNode( package, "JumpFromSplineOrHang Node" );
 				var cameraYaw = feature.Valid ? ((float, float, float)?)(feature.Struct( "DefaultCameraConstraintMin" ).Float( "y" ), feature.Struct( "DefaultCameraConstraintMax" ).Float( "y" ), feature.Struct( "DefaultCameraConstraintSoftness" ).Float( "y" )) : null;
-				lock ( gate ) { meleeRoots = roots; meleePairs = mp; intChoosers = ic; masterTags = mt; SwanNeck = swan; nodeTags = nt; StateNames = stateNames; FootEvents = footEvents; Camera = camera; CameraYaw = cameraYaw; SlideStartNode = slideStart; SlideNode = slideNode; HangNode = hangNode; JumpFromHangNode = jumpFromHang; loaded = Version; spaces = sp; sequences = sq; randomRows = rr; tables = tb; choosers = ch; lines = ln; arrays = ar; clips = read; Bones = skeleton.Bones; Parents = skeleton.Parents; }
+				if ( feature.Valid ) TiltBack = feature.Float( "DefaultTrajectoryRotationTimeToAlign" );
+				lock ( gate ) { meleeRoots = roots; meleePairs = mp; intChoosers = ic; masterTags = mt; SwanNeck = swan; nodeTags = nt; StateNames = stateNames; FootEvents = footEvents; Camera = camera; CameraYaw = cameraYaw; SlideStartNode = slideStart; SlideNode = slideNode; HangNode = hangNode; JumpFromHangNode = jumpFromHang; loaded = Version; bars = bar; spaces = sp; sequences = sq; randomRows = rr; tables = tb; choosers = ch; lines = ln; arrays = ar; clips = read; Bones = skeleton.Bones; Parents = skeleton.Parents; }
 			}
 			catch ( Exception e ) { Log.Warning( $"Faith: poses not read: {e}" ); }
 			finally { lock ( gate ) loading = false; }

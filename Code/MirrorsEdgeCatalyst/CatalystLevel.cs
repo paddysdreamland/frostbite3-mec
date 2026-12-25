@@ -229,7 +229,8 @@ public sealed class CatalystLevel : FrostbiteLevel
 		public int Group;            // the light group its glow follows, 0 for none
 		public Carrier Carrier;      // what moves it
 		public SysMatrix World;      // and its place as the game has it
-		public bool Opens;           // the leaf of a door
+		public ModelTraversal Forbids; // what Faith may not do on it
+		public DoorLogic Door;       // the leaf of a door that works
 	}
 
 	CatalystMount mount;
@@ -554,6 +555,7 @@ public sealed class CatalystLevel : FrostbiteLevel
 			var game = mount;
 			await Background.Run( () =>
 			{
+				foreach ( var p in placements.Concat( cloths ) ) ModelTraversal.Of( game.Frostbite, p.Blueprint );
 				foreach ( var p in placements.Concat( cloths ).Where( p => p.Variation != 0 ).DistinctBy( p => (p.Blueprint ?? p.Mesh, p.Variation) ) )
 					if ( (Blueprints.Resolve( game.Frostbite, p.Blueprint )?.MeshName ?? p.Mesh) is { } mesh ) Variations.Prepare( game, mesh, p.Variation );
 			} );
@@ -569,9 +571,9 @@ public sealed class CatalystLevel : FrostbiteLevel
 			for ( int i = 0; i < placements.Count; i++ )
 			{
 				var p = placements[i];
-				queue.Add( new Pending { Bundle = bundle, Path = $"mount://{mount.Ident}/{p.Blueprint ?? p.Mesh}.vmdl", Transform = ToTransform( p.Transform ), Lightmapped = lightmapped ? i : -1, Variation = p.Variation, Channel = p.Channel, Group = p.Group, Opens = p.Opens && Doors } );
+				queue.Add( new Pending { Bundle = bundle, Path = $"mount://{mount.Ident}/{p.Blueprint ?? p.Mesh}.vmdl", Transform = ToTransform( p.Transform ), Lightmapped = lightmapped ? i : -1, Variation = p.Variation, Channel = p.Channel, Group = p.Group, Door = Doors ? p.Door : null, Forbids = ModelTraversal.Known( p.Blueprint ) } );
 			}
-			foreach ( var p in cloths ) queue.Add( new Pending { Bundle = bundle, Path = $"mount://{mount.Ident}/{p.Blueprint}.vmdl", Transform = ToTransform( p.Transform ), Lightmapped = -1, Variation = p.Variation, Channel = p.Channel, Group = p.Group, Carrier = p.Carrier, World = p.Transform } );
+			foreach ( var p in cloths ) queue.Add( new Pending { Bundle = bundle, Path = $"mount://{mount.Ident}/{p.Blueprint}.vmdl", Transform = ToTransform( p.Transform ), Lightmapped = -1, Variation = p.Variation, Channel = p.Channel, Group = p.Group, Carrier = p.Carrier, World = p.Transform, Forbids = ModelTraversal.Known( p.Blueprint ) } );
 			foreach ( var b in layerBoxes )
 				if ( BoxLayers.Contains( b.Layer ) )
 					queue.Add( new Pending { Bundle = bundle, Box = b, Transform = new Transform( MeshSetModelLoader.ToSbox( b.Transform.Translation ) * MeshSetModelLoader.MetresToUnits ) } );
@@ -580,13 +582,13 @@ public sealed class CatalystLevel : FrostbiteLevel
 			if ( layerClimbs.Any( c => !c.FreeClimb ) )
 			{
 				var rails = new GameObject( bundle.Root, true, "ladders and pipes" ) { NetworkMode = NetworkMode.Never }.AddComponent<CatalystRails>();
-				foreach ( var c in layerClimbs.Where( c => !c.FreeClimb ) ) rails.Add( MeshSetModelLoader.ToSbox( c.Bottom ) * MeshSetModelLoader.MetresToUnits, MeshSetModelLoader.ToSbox( c.Top ) * MeshSetModelLoader.MetresToUnits, MeshSetModelLoader.ToSbox( c.Normal ), c.Pipe, c.ExitAtStart, c.ExitAtEnd );
+				foreach ( var c in layerClimbs.Where( c => !c.FreeClimb ) ) rails.Add( MeshSetModelLoader.ToSbox( c.Bottom ) * MeshSetModelLoader.MetresToUnits, MeshSetModelLoader.ToSbox( c.Top ) * MeshSetModelLoader.MetresToUnits, MeshSetModelLoader.ToSbox( c.Normal ), c.Pipe, c.ExitAtStart, c.ExitAtEnd, c.SplineRadius );
 			}
 			// the free-climb lines (the climbing modules' rungs): one holder per zone, registered while it is enabled (CatalystFreeClimb.cs)
 			if ( layerClimbs.Any( c => c.FreeClimb ) )
 			{
 				var holder = new GameObject( bundle.Root, true, "free climb lines" ) { NetworkMode = NetworkMode.Never }.AddComponent<CatalystFreeClimb>();
-				foreach ( var c in layerClimbs.Where( c => c.FreeClimb ) ) holder.Add( MeshSetModelLoader.ToSbox( c.Bottom ) * MeshSetModelLoader.MetresToUnits, MeshSetModelLoader.ToSbox( c.Top ) * MeshSetModelLoader.MetresToUnits );
+				foreach ( var c in layerClimbs.Where( c => c.FreeClimb ) ) holder.Add( MeshSetModelLoader.ToSbox( c.Bottom ) * MeshSetModelLoader.MetresToUnits, MeshSetModelLoader.ToSbox( c.Top ) * MeshSetModelLoader.MetresToUnits, c.SplineRadius );
 			}
 			// the characters this sub-level spawns, and their habitats' logic (Noah, Rebecca, Plastic ...)
 			if ( LairCharacters && await Background.Run( () => Lair( mount.Frostbite, bundle.Name, transform ) ) is { } logic && !Stale( bundle ) && bundles.TryGetValue( bundle.Name, out var still ) && still == bundle )
@@ -605,6 +607,12 @@ public sealed class CatalystLevel : FrostbiteLevel
 			}
 			// the springboards' and swings' own arcs (PamCustomArcEntityData): one holder per zone, registered while it is enabled (CatalystArcs.cs)
 			if ( layerExtras.Arcs.Count > 0 ) { var arcs = new GameObject( bundle.Root, true, "springboard arcs" ) { NetworkMode = NetworkMode.Never }.AddComponent<CatalystArcs>(); foreach ( var a in layerExtras.Arcs ) arcs.Add( a ); }
+			// where the game switches some of Faith's moves off (PamMovementExclusionEntity.cs), one thing per volume under the zone
+			if ( layerExtras.MovementExclusions.Count > 0 ) { var zones = new GameObject( bundle.Root, true, "movement exclusions" ) { NetworkMode = NetworkMode.Never }; foreach ( var v in layerExtras.MovementExclusions ) PamMovementExclusionEntity.Put( zones, v ); }
+			// where she slides down slopes uncontrolled (PamUncontrollableSlideEntity.cs)
+			if ( layerExtras.UncontrollableSlides.Count > 0 ) { var slides = new GameObject( bundle.Root, true, "uncontrollable slides" ) { NetworkMode = NetworkMode.Never }; foreach ( var v in layerExtras.UncontrollableSlides ) PamUncontrollableSlideEntity.Put( slides, v ); }
+			// the corner poles, bars, beams and zip lines (PamGameSplineEntity.cs), and the ropes along them (PamGameSplineRenderEntity.cs)
+			if ( layerExtras.Splines.Count > 0 ) { var splines = new GameObject( bundle.Root, true, "game splines" ) { NetworkMode = NetworkMode.Never }; foreach ( var s in layerExtras.Splines ) { var line = PamGameSplineEntity.Put( splines, s ); if ( s.Rope is { } rope ) PamGameSplineRenderEntity.Put( mount, line, rope ); } }
 			if ( layerExtras.Balls.Count > 0 ) Balls[bundle.Name] = layerExtras.Balls;
 			if ( StandingEffects ) Scene.GetSystem<CatalystEffects>()?.Put( mount, bundle.Name, layerExtras.Effects );
 			Scene.GetSystem<CatalystEffects>()?.Exclude( bundle.Name, layerExtras.Exclusions );   // after Put, which clears the part
@@ -679,8 +687,9 @@ public sealed class CatalystLevel : FrostbiteLevel
 			{
 				var collider = go.AddComponent<ModelCollider>();
 				collider.Model = model;
-				collider.Static = p.Carrier is null && !p.Opens;
-				if ( p.Opens ) CatalystDoor.Hang( go );
+				collider.Static = p.Carrier is null && p.Door is null;
+				if ( p.Forbids.Any ) { var f = go.AddComponent<PamStaticModelEntity>(); (f.CantClimb, f.CantStand, f.CantVault, f.CantWallrun) = (p.Forbids.CantClimb, p.Forbids.CantStand, p.Forbids.CantVault, p.Forbids.CantWallrun); }
+				if ( p.Door is { } door && !mirror ) PamAntDrivenMeshPartsEntity.Hang( go, mount, door );
 			}
 			if ( p.Carrier is not null ) motions.Add( go, p.Carrier, p.World );
 			spawned++;
@@ -851,6 +860,7 @@ public sealed class CatalystLevel : FrostbiteLevel
 		collider.Scale = new Vector3( b.HalfExtents.Z, b.HalfExtents.X, b.HalfExtents.Y ) * 2 * MeshSetModelLoader.MetresToUnits;
 		collider.Surface = mount.GetSurface( b.Material );
 		collider.Static = true;
+		if ( b.Pam ) { var f = go.AddComponent<PamOBBCollisionEntity>(); (f.CantStand, f.CantClimb, f.CantVault, f.CantWallrun) = (b.CantStand, b.CantClimb, b.CantVault, b.CantWallrun); }
 	}
 
 	// lamps whose own glow goes on and off with their light group, and what they wear for it
@@ -1259,11 +1269,11 @@ public sealed class CatalystLevel : FrostbiteLevel
 	/// Let go of the whole city. Something in the editor can remember a destroyed component for good, and whatever this one
 	/// still held stayed in memory with it: every model, light and material of the map, again for each remount (2026-12-15).
 	/// </summary>
-	protected override void OnDisabled() => ShadowReachBack();
+	protected override void OnDisabled() { ShadowReachBack(); BloomBack(); }
 
 	protected override void OnDestroy()
 	{
-		ShadowReachBack();
+		ShadowReachBack(); BloomBack();
 		Balls.Clear(); foreach ( var b in bundles.Keys ) Scene.GetSystem<CatalystEffects>()?.Take( b ); engines?.Dispose(); engines = null; timelineSounds.Clear(); announcers.Clear(); motions.Clear(); films?.Dispose(); films = null; screens.Clear(); Sounds?.Dispose(); Sounds = null; prefabSounds.Clear(); enlighten?.Dispose(); enlighten = null; reflections?.Dispose(); reflections = null; fog?.Dispose(); fog = null; sky?.Dispose(); sky = null; stars?.Dispose(); stars = starPicture = moonPicture = null; night = null; clouds = null; cloudPictures = null; crowds?.Dispose(); crowds = null; flows = null; reflectionVolumes?.Clear();   // ?: a field added by a code hotload is null on a level that was already running
 		models.Clear(); unused?.Clear(); bundles.Clear(); queue.Clear(); liveLights.Clear(); shadowLights.Clear(); fittings.Clear(); glowing.Clear(); vistaRoots.Clear(); wanted.Clear(); persistent.Clear(); fogAttributes.Clear();
 		skyMaterial = null; vistaSet = null; vistaControl = null; timeOfDay = null; shaderParamTracks = null; skyValues = fogValues = null;
@@ -1473,7 +1483,7 @@ public sealed class CatalystLevel : FrostbiteLevel
 			InOut = new Vector4( T( "BlackIn", 0.03f ), T( "WhiteIn", 7 ), T( "BlackOut", 0 ), T( "WhiteOut", 10 ) ), Level = new Vector2( T( "WhiteLevel", 8 ), T( "WhiteClip", 8.4f ) ),
 			VignetteScale = new Vector2( V( "Scale", 0, 2 ), V( "Scale", 1, 2 ) ), VignetteExponent = V( "Exponent", 0, 1 ),
 			VignetteOpacity = V( "Enable", 0, 0 ) > 0.5f ? V( "Opacity", 0, 0 ) : 0,
-			Bloom = CatalystBloom ? BloomNow( hours ) : null,
+			Bloom = CatalystBloom && bloomShare > 0 ? BloomNow( hours ) : null,
 			Brightness = C( "Brightness" ), Contrast = C( "Contrast" ), Saturation = C( "Saturation" ),
 		};
 		foreach ( var (asset, share) in skyBlend.EvaluateAssets( mount.Frostbite, "ColorCorrectionComponentData", "ColorGradingTexture", "ColorGradingEnable", hours ).OrderByDescending( x => x.Share ).Take( 4 ) )
@@ -1496,7 +1506,7 @@ public sealed class CatalystLevel : FrostbiteLevel
 		{
 			// The day's timeline drives it: next to nothing at midnight, 0.24 by day, 0.5 at dusk. The hours' own files have 0.2 to 1, with which
 			// every lamp at night drew a streak across the whole screen (user report 2026-12-17; in the game's pictures there is hardly any).
-			Scale = postAnimated?.GetValueOrDefault( "TonemapComponentData.BloomScale" ) is { Length: 3 } strong ? new Vector3( strong[0].Evaluate( seconds / 36f ), strong[1].Evaluate( seconds / 36f ), strong[2].Evaluate( seconds / 36f ) ) : Of( B( "BloomScale" ), 0 ), Clamp = T( "GaussianClamp", 150 ), DirtExponent = Of( B( "LensDirtExponent" ), 1 ),
+			Scale = (postAnimated?.GetValueOrDefault( "TonemapComponentData.BloomScale" ) is { Length: 3 } strong ? new Vector3( strong[0].Evaluate( seconds / 36f ), strong[1].Evaluate( seconds / 36f ), strong[2].Evaluate( seconds / 36f ) ) : Of( B( "BloomScale" ), 0 )) * bloomShare, Clamp = T( "GaussianClamp", 150 ), DirtExponent = Of( B( "LensDirtExponent" ), 1 ),
 			DirtBias = Of( tonemapValues?.GetValueOrDefault( "LensDirtBias" ), 1 ), DirtFactor = Of( tonemapValues?.GetValueOrDefault( "LensDirtFactor" ), 0 ),
 			Dirt = lensDirt ??= mount.LoadTexture( "fx/textures/generic/fx_dirtylens" ),
 		};
@@ -1669,14 +1679,24 @@ public sealed class CatalystLevel : FrostbiteLevel
 		return T( "ClampEV", 1 ) > 0.5f ? Math.Clamp( ev, T( "MinEV", -6 ), T( "MaxEV", 16 ) ) : Math.Clamp( ev, -10, 25 );
 	}
 
-	/// <summary>The game's bloom comes with the grading pass (<see cref="FrostbiteGrade"/>): s&amp;box's own would be a second one on top.</summary>
+	/// <summary>
+	/// The game's bloom comes with the grading pass (<see cref="FrostbiteGrade"/>): s&amp;box's own would be a second one on top, so that is off
+	/// while the game's is on. s&amp;box's settings still say how much there is (ours): the Bloom switch of its video settings, and the camera's
+	/// Bloom component - none of it when the component is off; at the strength it came with the game's own, and more or less as that is turned
+	/// up or down. A camera without the component has the game's.
+	/// </summary>
 	void ApplyBloom( CameraComponent camera )
 	{
-		if ( camera.GetComponent<Bloom>( true ) is not { } bloom ) return;
+		var bloom = camera.GetComponent<Bloom>( true );
+		if ( bloom != bloomOf ) { bloomOf = bloom; bloomUsual = bloom?.Strength ?? 1; }
+		if ( nextBloomSetting ) { nextBloomSetting = 0.25f; bloomSetting = ConsoleSystem.GetValue( "r_bloom", "1" ) is not ("0" or "False" or "false"); }
+		bloomShare = !bloomSetting || bloom is not null && !bloom.Enabled && stilled != bloom ? 0 : bloom is null ? 1 : bloomUsual > 1e-3f ? bloom.Strength / bloomUsual : bloom.Strength;
+		if ( bloom is null ) return;
 		bool ours = CatalystBloom && CatalystGrading && GradeNow?.Bloom is not null;
 		if ( ours && bloom.Enabled ) { bloom.Enabled = false; stilled = bloom; } else if ( !ours && stilled == bloom ) { bloom.Enabled = true; stilled = null; }
 	}
-	Bloom stilled;
+	void BloomBack() { if ( stilled.IsValid() ) stilled.Enabled = true; stilled = null; bloomOf = null; }
+	Bloom stilled, bloomOf; float bloomUsual = 1, bloomShare = 1; bool bloomSetting = true; TimeUntil nextBloomSetting;
 
 	/// <summary>A mirrored placement's transform without its reflection, for the mirrored copy of its model; others as they are.</summary>
 	static Transform Unmirrored( Transform t ) => t.Scale.y < 0 ? t.WithScale( t.Scale * new Vector3( 1, -1, 1 ) ) : t;

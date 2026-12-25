@@ -23,12 +23,13 @@ public class MeshSetModelLoader( string resName ) : ResourceLoader<GameMount>
 	protected override object Load() => Make( Host, resName, Path );
 
 	/// <summary>The model itself, which nobody here keeps (GameMount.LoadModel).</summary>
+	/// <param name="laid">of a rope put into one shape for good (stiff): what its texture's second coordinate is multiplied by, its length over the modelled one, and its size about its joints</param>
 	/// <param name="on">the skeleton of the character it is part of, if it fits: one character has one skeleton, while a part alone can fit several (Plastic's eyes and teeth were put on the heels one)</param>
-	internal static Model Make( GameMount host, string resName, string path, IReadOnlyList<MotionClip> motions = null, Ragdoll ragdoll = null, Skeleton skeleton = null, Func<Skeleton, MotionClip> stiff = null, bool follows = false, int only = -1, Skeleton on = null, bool mirror = false )
+	internal static Model Make( GameMount host, string resName, string path, IReadOnlyList<MotionClip> motions = null, Ragdoll ragdoll = null, Skeleton skeleton = null, Func<Skeleton, MotionClip> stiff = null, bool follows = false, int only = -1, Skeleton on = null, bool mirror = false, (float Along, float Size)? laid = null )
 	{
 		var builder = Model.Builder.WithName( path );
 		var slots = new List<ModelSlot>();
-		var (positions, indices) = AddRenderMeshes( host, builder, resName, slots, null, motions, stiff, follows, only, on, mirror );
+		var (positions, indices) = AddRenderMeshes( host, builder, resName, slots, null, motions, stiff, follows, only, on, mirror, laid );
 
 		// Lets the editor select and trace against the model. Collision lives on blueprint models.
 		if ( indices.Count > 0 )
@@ -42,7 +43,7 @@ public class MeshSetModelLoader( string resName ) : ResourceLoader<GameMount>
 	/// Add one mesh's LOD0 sections to a model, on placeholder materials. Returns every vertex and
 	/// index in model space, for trace meshes or a collision fallback.
 	/// </summary>
-	internal static (List<Vector3> Positions, List<int> Indices) AddRenderMeshes( GameMount host, ModelBuilder builder, string resName, List<ModelSlot> slots, List<ClothPart> cloth = null, IReadOnlyList<MotionClip> motions = null, Func<Skeleton, MotionClip> stiff = null, bool follows = false, int only = -1, Skeleton on = null, bool mirror = false )
+	internal static (List<Vector3> Positions, List<int> Indices) AddRenderMeshes( GameMount host, ModelBuilder builder, string resName, List<ModelSlot> slots, List<ClothPart> cloth = null, IReadOnlyList<MotionClip> motions = null, Func<Skeleton, MotionClip> stiff = null, bool follows = false, int only = -1, Skeleton on = null, bool mirror = false, (float Along, float Size)? laid = null )
 	{
 		int clothVertices = 0;
 		var fs = host.Frostbite;
@@ -63,7 +64,7 @@ public class MeshSetModelLoader( string resName ) : ResourceLoader<GameMount>
 		if ( skeleton is not null && stiff?.Invoke( skeleton ) is { } pose )
 		{
 			var stands = skeleton.ToModel( pose.Frames[0] ); joints = skeleton; skeleton = null; into = new Transform[stands.Length];
-			for ( int i = 0; i < into.Length; i++ ) into[i] = Moved( joints.Model[i], stands[i] );
+			for ( int i = 0; i < into.Length; i++ ) into[i] = Moved( joints.Model[i], stands[i], laid?.Size ?? 1 );
 		}
 		// Somebody nothing animates just now would show the face the head was modelled with, lids and lips drawn apart: they get the calm
 		// one for good, skin and bones (user's note 2026-12-17). Not those who follow the bones of somebody animated.
@@ -114,7 +115,7 @@ public class MeshSetModelLoader( string resName ) : ResourceLoader<GameMount>
 						// texture's v and s&box's along it (measured over 16.5 million triangles: 98.5-99.5%). Passed on as it was,
 						// bumps and parallax were reversed along v on every lifted material (user report 2026-12-16).
 						Tangent = new Vector4( ToSbox( new System.Numerics.Vector3( t.X, t.Y, t.Z ) ), -t.W ),
-						TexCoord = uv is null ? Vector2.Zero : new Vector2( uv[i].X, uv[i].Y ),
+						TexCoord = uv is null ? Vector2.Zero : new Vector2( uv[i].X, uv[i].Y * (laid?.Along ?? 1) ),
 						// the second set: lifted shaders read it as TEXCOORD1 (2UV, AO and lightmap-style materials)
 						TexCoord2 = uv2 is null ? Vector2.Zero : new Vector2( uv2[i].X, uv2[i].Y ),
 						// SubMaterialIndex, raw in red: array shaders pick their slice-table entry with it
@@ -312,10 +313,10 @@ public class MeshSetModelLoader( string resName ) : ResourceLoader<GameMount>
 	}
 
 	/// <summary>What takes a vertex along when a bone goes from one place to another.</summary>
-	static Transform Moved( System.Numerics.Matrix4x4 from, System.Numerics.Matrix4x4 to )
+	static Transform Moved( System.Numerics.Matrix4x4 from, System.Numerics.Matrix4x4 to, float size = 1 )
 	{
 		var was = FrostbiteLevel.ToTransform( from ).WithScale( 1 ); var now = FrostbiteLevel.ToTransform( to ).WithScale( 1 ); var turn = now.Rotation * was.Rotation.Inverse;
-		return new( now.Position - turn * was.Position, turn );
+		return new( now.Position - turn * was.Position * size, turn, size );
 	}
 
 	/// <summary>An animation, under Catalyst's name for it.</summary>

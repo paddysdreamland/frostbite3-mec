@@ -39,7 +39,7 @@ namespace Frostbite3.MirrorsEdgeCatalyst;
 // child flow's (their order is not traced); Input.Jump.Buffered is a press this update.
 public sealed partial class CatalystFaithMode
 {
-	struct ClimbFind { public int Type; public Vector3 Position, Normal, TopNormal; public bool CanHang, CanHeave, HangFree; public float V, H; public Behind Behind; }
+	struct ClimbFind { public int Type; public Vector3 Position, Normal, TopNormal; public bool CanHang, CanHeave, HangFree; public float V, H; public Behind Behind; public GameObject Thing; public Collider Shape; }
 	ClimbFind climb;                       // ClimbSystem.Obstacle.* this update
 	int climbHand;                         // ClimbUpHandInteger
 	FaithBlendSpace climbSpace; FaithSequence climbMaster; float climbX, climbY, climbW;
@@ -77,7 +77,7 @@ public sealed partial class CatalystFaithMode
 		var f = new ClimbFind();
 		bool canHang = true; var top = Vector3.Up;
 		if ( !pick.Spline && !LedgeTop( ref pick, origin, pick.GapLo, pick.GapHi, out canHang, out top ) ) return f;
-		f.Type = ObstacleLedge; f.Position = pick.Position; f.Normal = pick.Normal; f.TopNormal = top;
+		f.Type = ObstacleLedge; f.Position = pick.Position; f.Normal = pick.Normal; f.TopNormal = top; f.Thing = pick.Thing; f.Shape = pick.Shape;
 		f.CanHang = canHang && FindHang( pick.Position, pick.Normal, out f.HangFree );   // FindHangPosition after the top check
 		if ( vaultCheck )
 		{
@@ -91,6 +91,11 @@ public sealed partial class CatalystFaithMode
 			var nn = f.Normal.Normal; var u = f.TopNormal.Normal; var pp = p - nn * Vector3.Dot( p - f.Position, nn ); var d = (f.Position - pp) / Metre;
 			f.V = Vector3.Dot( d, u ); f.H = Vector3.Dot( d, Vector3.Cross( nn, u ).Normal );
 		}
+		// last, what an exclusion volume there switches off, and barbed wire (0x142f3b690; the things' own flags do not count in this search)
+		int excluded = PamMovementExclusionEntity.At( Scene, f.Position );
+		if ( pick.Barbed || (excluded & PamMovementExclusionEntity.Vault) != 0 ) f.Behind.CanVault = false;
+		if ( pick.Barbed || (excluded & PamMovementExclusionEntity.HeaveUp) != 0 ) f.CanHeave = false;
+		if ( pick.Barbed || (excluded & PamMovementExclusionEntity.Hang) != 0 ) f.CanHang = false;
 		return f;
 	}
 
@@ -178,7 +183,7 @@ public sealed partial class CatalystFaithMode
 		hang = down ? Hangs.ClimbDown : Hangs.ClimbUp; climbSpace = space; climbMaster = master; hangSeq = master; hangTick = 0; climbW = 0; climbMoved = false;
 		float lo = MathF.Min( space.XMin, space.XMax ), hi = MathF.Max( space.XMin, space.XMax );
 		climbX = Math.Clamp( climb.V, lo, hi ); climbY = Math.Clamp( held.Move.WithZ( 0 ).Length, 0, 1 );
-		climbFromL = hangL; climbFromN = hangN; climbToL = climb.Position; climbToN = climb.Normal.WithZ( 0 ).Normal; climbToFree = climb.HangFree;
+		climbFromL = hangL; climbFromN = hangN; climbToL = climb.Position; climbToN = climb.Normal.WithZ( 0 ).Normal; climbToFree = climb.HangFree; LayerHolds( Holding.NextLedge, climb.Thing, climb.Shape );
 		Change( 10 ); hangNote = $"{space.Name} ({master.Name}) v {climb.V:0.00}";
 		return true;
 	}
@@ -229,7 +234,7 @@ public sealed partial class CatalystFaithMode
 		float w = climbMaster.FloatAt( "ClimbSystem.Ledge.AlignmentWeight", Shown( hangTick ) ) ?? (climbW > 0 ? 1 : 0); climbW = MathF.Max( climbW, Math.Clamp( w, 0, 1 ) );
 		var L = Vector3.Lerp( climbFromL, climbToL, climbW ); float fromYaw = YawOf( -climbFromN ), toYaw = YawOf( -climbToN ); yaw = fromYaw + Wrap( toYaw - fromYaw ) * climbW;
 		var N = Rotation.FromYaw( yaw ).Backward;
-		if ( climbW >= 1 && !climbMoved ) { hangL = climbToL; hangN = climbToN; hangFree = climbToFree; climbMoved = true; }   // the hands' active ledge (INFERRED: when the align completes)
+		if ( climbW >= 1 && !climbMoved ) { hangL = climbToL; hangN = climbToN; hangFree = climbToFree; climbMoved = true; LayerReached(); }   // the hands' active ledge (INFERRED: when the align completes)
 		climbY = Math.Clamp( held.Move.WithZ( 0 ).Length, 0, 1 );
 		var items = ClimbItems(); var connect = Vector3.Zero; float sum = 0;
 		foreach ( var (s, t, iw) in items ) { connect += ConnectModel( s, t ) * iw; sum += iw; }
@@ -240,7 +245,7 @@ public sealed partial class CatalystFaithMode
 		bool moveOut = climbMaster.Open( "MoveOut", hangTick );
 		if ( atEnd || moveOut )
 		{
-			if ( !climbMoved ) { hangL = climbToL; hangN = climbToN; hangFree = climbToFree; climbMoved = true; }
+			if ( !climbMoved ) { hangL = climbToL; hangN = climbToN; hangFree = climbToFree; climbMoved = true; LayerReached(); }
 			climbEnd = $"{(atEnd ? "end" : "moveout")} t {hangTick:0.0}/{climbMaster.Ticks:0} w {climbW:0.00} fwd {forward} back {lookBack} {climbNote}";
 			if ( hang == Hangs.ClimbUp )
 			{

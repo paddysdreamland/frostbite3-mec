@@ -19,7 +19,7 @@ public sealed class SoundGraph
 	public sealed class Part
 	{
 		public string Kind; public int Index; public readonly Dictionary<string, Port> Ports = new(); public List<Part> Parts = new();
-		public string Operation, Wave; public string[] Waves = []; public float[] Numbers = []; public float A, B, Amount, CrossFade, Gain; public bool Looping, RandomStart, Bent, Event, Shuffled; public uint Hash;
+		public string Operation, Wave; public string[] Waves = []; public float[] Numbers = []; public float A, B, Amount, CrossFade, Gain; public bool Looping, RandomStart, Bent, Event, Shuffled, Wraps; public uint Hash;
 		/// <summary>A sampler's LeadOut (0 none, 1 normal, 2 relative) and InstantRelease: how a release ends its play (SoundGraphVoice.Trigger).</summary>
 		public int LeadOut; public bool InstantRelease;
 		/// <summary>The node's own guid, for the settings a patch configuration gives it.</summary>
@@ -36,6 +36,30 @@ public sealed class SoundGraph
 		public bool Hdr;
 		/// <summary>An output's MinDistance: its fade begins this many metres out (the game reads its curve at the distance less this).</summary>
 		public float MinDistance;
+		/// <summary>An output's name; and for an entry of a node that measures something of an output (its distance, the angle to it), that output's index.</summary>
+		public string Called; public int Of = -1;
+		/// <summary>An output's HFDampingDistance and HFDampingObstruction: how much of what is far off, and of what stands behind something, is dulled (<see cref="Cutoff"/>).</summary>
+		public float DampDistance, DampWalls;
+		/// <summary>What an output sends to the reverb, decibels against what it plays (ReverbMode PostGain), and what is added to that by distance.</summary>
+		public float ReverbGain; public (float Metres, float Decibels, float Slope)[] ReverbCurve = [];
+
+		/// <summary>
+		/// Hertz an output lets through (traced in the user's dump, 0x14302e240, 0x1430233d0, 0x143023500, 2026-12-25). Walls and distance never make a
+		/// sound quieter in the game, they only dull it: this many hertz at most, the lower of the two.
+		/// <paramref name="walls"/> 0 (nothing in between) to 1: from 24,000 down to 500 by a power of ten, for a damping of 1. One of more than 1
+		/// ends below nothing: silent. Distance: open up to 5 metres, from there down with one over it.
+		/// HFDampingOcclusion is 0 in the patches that use this and is left out.
+		/// </summary>
+		public float Cutoff( float metres, float walls )
+		{
+			const float Open = 24000, Shut = 500; float cut = Open;
+			if ( DampWalls > 0 ) { float low = Open - (Open - Shut) * DampWalls; cut = Math.Clamp( low + (MathF.Pow( 10, 2 * (1 - Math.Clamp( walls, 0, 1 )) ) - 1) / 99 * (Open - low), low, Open ); }
+			if ( cut > 0 && DampDistance > 0 && metres > 0 ) { float low = Open - (Open - Shut) * DampDistance; cut = MathF.Min( cut, (low * 200 - Open * 5) / 200 + (Open - low) * 5.12821f / MathF.Max( metres, 5 ) ); }
+			return Math.Clamp( cut, 0, Open );
+		}
+
+		/// <summary>How much of what it plays goes to the reverb at a distance, as a share.</summary>
+		public float ReverbSend( float metres ) => MathF.Pow( 10, (ReverbGain + (ReverbCurve.Length > 0 ? HdrWindow.Curve( ReverbCurve, metres ) : 0)) / 20 );
 
 		/// <summary>
 		/// Decibels at a distance: the curve read from <see cref="MinDistance"/> on. What comes after the last point is in no data. Most curves end in silence. Of the others, those that run
@@ -116,7 +140,7 @@ public sealed class SoundGraph
 			foreach ( var c in way.List( "NodeConfigs" ).Select( own.Resolve ) )
 				if ( c?.Type?.EndsWith( "OutputNodeConfigData" ) == true && c["Node"] is EbxPointer { Kind: EbxPointerKind.External } node && made.Nodes.FirstOrDefault( n => n.Instance == node.InstanceGuid ) is { } output )
 				{
-					output.Gain = c.Get<float>( "Gain" ); output.Hdr = c.Get<bool>( "EnableHdr" ); output.MinDistance = c.Get<float>( "MinDistance" );
+					output.Gain = c.Get<float>( "Gain" ); output.Hdr = c.Get<bool>( "EnableHdr" ); output.MinDistance = c.Get<float>( "MinDistance" ); (output.DampDistance, output.DampWalls) = (c.Get<float>( "HFDampingDistance" ), c.Get<float>( "HFDampingObstruction" ));
 					if ( c["AttenuationCurve"] is EbxObject curve && curve.List( "Points" ).OfType<EbxObject>().Select( q => (q.Get<float>( "X" ), q.Get<float>( "Y" ), q.Get<float>( "K" )) ).OrderBy( q => q.Item1 ).ToArray() is { Length: > 0 } points ) output.Curve = points;
 				}
 			return made;
@@ -134,7 +158,7 @@ public sealed class SoundGraph
 				Kind = n.Type.Replace( "NodeData", "" ), Index = n.Index, Operation = n["Operation"]?.ToString() ?? n["Condition"]?.ToString() ?? "",
 				A = Number( n["Min"] ), B = Number( n["Max"] ), CrossFade = n.Get<float>( "CrossFadeLength" ), Gain = n.Get<float>( "Gain" ), Looping = n.Get<bool>( "Looping" ), LeadOut = n["LeadOut"] is IConvertible leadOut ? Convert.ToInt32( leadOut ) : 0, InstantRelease = n.Get<bool>( "InstantRelease" ),
 				RandomStart = n["OffsetType"]?.ToString() == "OffsetMode_Randomized" || n.Get<bool>( "StartAtRandomValue" ) || n.Get<bool>( "RandomStartIndex" ), Wave = Named( n["Wave"] ), Bent = n["PitchSource"] is EbxPointer { Kind: EbxPointerKind.Internal },
-				Shuffled = n.Get<bool>( "IsRandom" ), Instance = n.InstanceGuid, Degrees = n["AngleUnit"]?.ToString() == "AngleUnit_Degrees", Repeating = n["Mode"]?.ToString() == "TimerMode_Repeating", Updates = n.Get<bool>( "UpdateValueOnEvents" ),
+				Shuffled = n.Get<bool>( "IsRandom" ), Wraps = n.Get<bool>( "WrapValue" ), Instance = n.InstanceGuid, Degrees = n["AngleUnit"]?.ToString() == "AngleUnit_Degrees", Repeating = n["Mode"]?.ToString() == "TimerMode_Repeating", Updates = n.Get<bool>( "UpdateValueOnEvents" ),
 				IfTrue = n.Get<float>( "ValueIfTrue", 1 ), IfFalse = n.Get<float>( "ValueIfFalse" ), Default = n.Get<float>( "DefaultOutputValue" ), HasDefault = n.Get<bool>( "DefaultOutputValueEnabled" ), Order = n["Order"] is IConvertible order ? Convert.ToInt32( order ) : 2,
 			};
 			if ( n["CaseValue"] is { } c && c is not EbxObject ) r.Amount = Convert.ToSingle( c );
@@ -156,7 +180,12 @@ public sealed class SoundGraph
 			if ( r.Kind == "MixerReceiveEntry" && n["Source"] is EbxPointer { Kind: EbxPointerKind.External } sent ) r.Hash = unchecked( (uint)Convert.ToInt64( fs.ReadEbx( sent.FileGuid )?.Objects.FirstOrDefault( o => o?.InstanceGuid == sent.InstanceGuid )?["NameHash"] ?? 0 ) );
 			if ( r.Kind == "RangeMapper" ) r.Ranges = n.List( "Ranges" ).OfType<EbxObject>().Select( q => (q.Get<float>( "RangeStart" ), q.Get<float>( "RangeEnd" ), q.Get<float>( "OutputValue" )) ).ToArray();
 			if ( n["AttenuationCurve"] is EbxObject curve ) r.Curve = curve.List( "Points" ).OfType<EbxObject>().Select( q => (q.Get<float>( "X" ), q.Get<float>( "Y" ), q.Get<float>( "K" )) ).OrderBy( q => q.Item1 ).ToArray();
-			if ( n.Type.EndsWith( "OutputNodeData" ) ) (r.Hdr, r.MinDistance) = (n.Get<bool>( "EnableHdr" ), n.Get<float>( "MinDistance" ));
+			if ( n.Type.EndsWith( "OutputNodeData" ) )
+			{
+				(r.Hdr, r.MinDistance) = (n.Get<bool>( "EnableHdr" ), n.Get<float>( "MinDistance" )); (r.Called, r.DampDistance, r.DampWalls, r.ReverbGain) = (n["OutputName"]?.ToString(), n.Get<float>( "HFDampingDistance" ), n.Get<float>( "HFDampingObstruction" ), n.Get<float>( "ReverbGain" ));
+				if ( n["ReverbAttenuationCurve"] is EbxObject wet ) r.ReverbCurve = wet.List( "Points" ).OfType<EbxObject>().Select( q => (q.Get<float>( "X" ), q.Get<float>( "Y" ), q.Get<float>( "K" )) ).OrderBy( q => q.Item1 ).ToArray();
+			}
+			else if ( n["Output"] is EbxPointer measured && p.Resolve( measured ) is { } about ) r.Of = about.Index;
 			foreach ( var list in new[] { "Entries", "Transforms", "Deltas", "Conditions", "Inputs", "CrossfaderGroups", "Routes", "Outputs", "OutEvents" } )
 				r.Parts.AddRange( n.List( list ).Select( x => p.Resolve( x ) ?? x as EbxObject ).Where( x => x is not null ).Select( Of ) );
 			return r;

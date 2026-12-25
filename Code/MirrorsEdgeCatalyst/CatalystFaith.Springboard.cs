@@ -130,11 +130,16 @@ public sealed partial class CatalystFaithMode
 			if ( CoilWanted( airV.z ) && BeginCoil( here, airV, dt ) is { } coilIn ) return coilIn;
 			AnalyzeForVault( here, airV, held.Move.Length, FaithDrivers.StickAngle( held.Move.x, -held.Move.y ) );
 			if ( VaultEntry( here, airV.z, new Vector2( airV.x, airV.y ).Length ) && BeginVault( here, airV ) ) { springboarding = false; return VaultStep( here, dt ); }
+			if ( IntoBar( here, airV, dt, "springboard", true, true, floorAllowed: false ) is { } onBar ) return onBar;   // a bar ahead or a beam at her feet, however she comes (any time)
 			if ( HangEntry( here, airV ) && BeginHang( here, airV, true ) ) { springboarding = false; return HangStep( here, dt ); }
 			if ( IntoWall( here, airV, held.Move.Length, FaithDrivers.StickAngle( held.Move.x, -held.Move.y ), dt ) is { } onWall ) { springboarding = false; return onWall; }
 		}
 		// the Springboard node's Ladder / Pipe ahead (facing it; any time, after its Hang in VaultBranch: CatalystFaith.Rails.cs)
-		if ( RailAhead( here, airV, "springboard" ) is { } onRail ) return onRail;
+		// between the two, round a corner by its pole (any time as well: CatalystFaith.CornerSwing.cs)
+		if ( RailAhead( here, airV, "springboard", pipes: false ) is { } onLadder ) return onLadder;
+		if ( CornerSwing( here, airV, dt, null, "springboard" ) is { } round ) return round;
+		if ( RailAhead( here, airV, "springboard", ladders: false ) is { } onRail ) return onRail;
+		if ( IntoZip( here, airV, dt, "springboard" ) is { } onZip ) return onZip;   // and last a zip line (CatalystFaith.Zipline.cs)
 		// the stick in the world, as the air step has it (airTick goes on in the pose's air case)
 		var look = Rotation.FromYaw( Controller.EyeAngles.yaw ); float magnitude = held.Move.Length, angle = FaithDrivers.StickAngle( held.Move.x, -held.Move.y );
 		var stick = magnitude > 1.5e-5f ? (look.Forward * MathF.Sin( angle ) + look.Right * MathF.Cos( angle )) * magnitude : Vector3.Zero;
@@ -170,11 +175,11 @@ public sealed partial class CatalystFaithMode
 	Vector3? BeginCoil( Vector3 here, Vector3 airV, float dt )
 	{
 		if ( FaithDrivers.Coil is not { } cs || FaithPoses.Sequence( "JumpCoilSeq" ) is not { } q ) return null;
-		var flat = airV.WithZ( 0 ); float sp = flat.Length;
+		var with = arc is null ? default : arc.Carry; var flat = airV.WithZ( 0 ) - S( with ); float sp = flat.Length;   // FaithArc.Carry stays apart
 		var dir = sp > 1.5e-5f ? flat / sp : Rotation.FromYaw( Controller.EyeAngles.yaw ).Forward;
 		float h = MathF.Min( sp, 7 );   // the coil's speed cap (0x142edfd90)
 		var fall = new FaithFallSetting { Name = "Coil Driver", MaxFallingSpeed = cs.MaxFallingSpeed };
-		coilArc = new FaithArc { Setting = fall, Start = F( here / Metre ), Dir = F( dir ), TakeOffDir = F( dir ), Speed = h, Up = airV.z, Gravity = FaithDrivers.Gravity };
+		coilArc = new FaithArc { Setting = fall, Start = F( here / Metre ), Dir = F( dir ), TakeOffDir = F( dir ), Speed = h, Up = airV.z, Gravity = FaithDrivers.Gravity, Carry = with };
 		coiled = true; coilTicks = 0; coilTime = 0; arc = null; meant = null; springboarding = false;
 		currentMove = 7; rollTaps = 0;   // the Coil node's tags: CurrentMove 7, Character.SkillRoll.InputCount 0
 		airSeq = q; falls = false; airTick = 0; Change( 10 ); shows = Shows.Air; node = -1;
@@ -199,8 +204,9 @@ public sealed partial class CatalystFaithMode
 			var push = lastHit is { } hit ? hit : (here - m).Normal;
 			var slid = vNow - push * Vector3.Dot( vNow, push );
 			float lift = cs.Height * MathF.Min( coilTicks / cs.BlendInTicks, 1 );
-			var flat = slid.WithZ( 0 ); float sp = flat.Length;
-			coilArc = new FaithArc { Setting = coilArc.Setting, Start = F( (here - Vector3.Up * lift * Metre) / Metre ), Dir = sp > 1.5e-5f ? F( flat / sp ) : coilArc.Dir, TakeOffDir = coilArc.TakeOffDir, Speed = sp, Up = slid.z, Gravity = coilArc.Gravity };
+			var with = S( coilArc.Carry ); with = (with - push * Vector3.Dot( with, push )).WithZ( 0 );
+			var flat = slid.WithZ( 0 ) - with; float sp = flat.Length;
+			coilArc = new FaithArc { Setting = coilArc.Setting, Start = F( (here - Vector3.Up * lift * Metre) / Metre ), Dir = sp > 1.5e-5f ? F( flat / sp ) : coilArc.Dir, TakeOffDir = coilArc.TakeOffDir, Speed = sp, Up = slid.z, Gravity = coilArc.Gravity, Carry = F( with ) };
 			coilTime = 0; vNow = slid; coilNote += "; hit";
 		}
 		// the ways out, all IF MovementSystem.CanUnCoil (coil ticks >= CoilBlendInTicks)
@@ -227,12 +233,12 @@ public sealed partial class CatalystFaithMode
 	/// <summary>Out of the coil: a falling arc (the Fall node's FallingDriver) from where she is with the coil's velocity.</summary>
 	void Uncoil( Vector3 here, Vector3 vNow )
 	{
-		coiled = false; coilArc = null;
+		var with = coilArc?.Carry ?? default; coiled = false; coilArc = null;
 		var setting = FaithDrivers.Falls.GetValueOrDefault( "FallingDriver" );
 		if ( setting is null ) return;
 		var ahead = Rotation.FromYaw( Controller.EyeAngles.yaw ).Forward;
-		arc = FaithArc.Begin( setting, F( here / Metre ), F( vNow.WithZ( 0 ) ), F( ahead ), FaithDrivers.Gravity );
-		arc.Up = vNow.z; arc.Speed = vNow.WithZ( 0 ).Length; meant = null;
+		vNow -= S( with ); arc = FaithArc.Begin( setting, F( here / Metre ), F( vNow.WithZ( 0 ) ), F( ahead ), FaithDrivers.Gravity );
+		arc.Up = vNow.z; arc.Speed = vNow.WithZ( 0 ).Length; arc.Carry = with; meant = null;
 		airSeq = null; falls = true; airTick = 0; Change( 10 ); shows = Shows.Air; node = -1;
 	}
 

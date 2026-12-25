@@ -26,7 +26,10 @@ namespace Frostbite3.MirrorsEdgeCatalyst;
 /// <summary>A spline driver's settings (IntoSplineDriverAsset / FollowSplineDriverAsset with their SplineDriverAsset base; SPLINE_MAP 4).</summary>
 static class FaithRailDriver
 {
-	public sealed record Setting( bool Into, bool Floor, float Offset, int AlignMode, float StartOffset, float EndOffset, bool AlignJoint, bool AlignRotation, bool Clamp );
+	/// <summary>SmoothAlign: her joint comes in along a curve; Collision: swept along the line; Keep: an Into driver without an IntoSpline (the line she is on
+	/// stays); Speed: the ForwardSpeed state she goes along the line by.</summary>
+	public sealed record Setting( bool Into, bool Floor, float Offset, int AlignMode, float StartOffset, float EndOffset, bool AlignJoint, bool AlignRotation, bool Clamp,
+		bool SmoothAlign = false, bool Collision = false, bool Keep = false, string Speed = null );
 	static readonly Dictionary<string, Setting> all = new();
 	public static void Clear() { lock ( all ) all.Clear(); }
 
@@ -40,7 +43,8 @@ static class FaithRailDriver
 		bool into = d.TypeName == "IntoSplineDriverAsset";
 		string query = into && p.Find( d.Guid( "IntoSpline" ) ) is { Valid: true } v ? v.String( "__name" ) : "";
 		var s = new Setting( into, query.Contains( "Floor" ), b.Struct( "TranslationOffset" ).Float( "x" ), b.Int( "AlignMode" ), b.Float( "StartOffset" ), b.Float( "EndOffset" ),
-			b.Guid( "AlignJoint" ) != default, !into && d.Int( "AlignRotation" ) != 0, into || d.Int( "ClampPosition" ) != 0 );
+			b.Guid( "AlignJoint" ) != default, !into && d.Int( "AlignRotation" ) != 0, into || d.Int( "ClampPosition" ) != 0,
+			into && d.Int( "SmoothAlign" ) != 0, !into && d.Int( "Collision" ) != 0, into && query.Length == 0, p.Find( b.Guid( "ForwardSpeed" ) ) is { Valid: true } fs ? fs.String( "__name" ) : null );
 		lock ( all ) all[id] = s;
 		return id;
 	}
@@ -73,7 +77,7 @@ public sealed partial class CatalystFaithMode
 	{
 		var look = Rotation.FromYaw( Controller.EyeAngles.yaw );
 		var centre = here + look * new Vector3( ahead, 0, up ) * Metre;
-		if ( CatalystRails.Nearest( centre, radius * Metre, true, true, railLine ) is not { } hit ) return null;
+		if ( NearestLine( centre, radius * Metre, true, true, railLine ) is not { } hit ) return null;
 		if ( hit.Line.Pipe && (hit.T < 0 || hit.T > 1) ) return null;
 		var flatLook = look.Forward.WithZ( 0 ).Normal; if ( Vector3.Dot( (hit.Point - here).WithZ( 0 ), flatLook ) < 0 ) return null;
 		var bodyTop = here + Vector3.Up * 1.5f * Metre; float s = Math.Clamp( (hit.Point.z - here.z) / (bodyTop.z - here.z), 0, 1 ); var from = Vector3.Lerp( here, bodyTop, s );
@@ -161,7 +165,11 @@ public sealed partial class CatalystFaithMode
 	/// <summary>
 	/// Onto the line: <Ladder|Pipe>StartFromTopChooser - from the top (Floor.<kind>.CanEnter) the FromTop table by "Entering backwards"
 	/// (Floor.TrajectoryFacesSpline), CurrentMove and HangDirectionRight, else FromBottomOrMiddle by her falling speed; a row is a sequence or a
-	/// signal blend space (its master's tags, its clips over the hang yaw). The node sets CurrentMove 11 (Pipe, for ladders as well).
+	/// signal blend space (its master's tags, its clips over the hang yaw). The node sets CurrentMove 11 (Pipe, for ladders as well). The way she
+	/// comes is in m/s, as all her drivers' speeds: past 10 m/s down (a drop of 2.5 m) <Ladder|Pipe>...HardSeq, past 15 (5.7 m) ...HarderSeq, where a
+	/// ladder's tears one hand off (2026-12-25: they had never played, the speed was taken over 37.5 a second time). LadderEnterBottomSeq (the step
+	/// up from a walk, 0..1 m/s) never plays: its row comes after LadderStartSignalBlendSpace's (-10..1), which scores the same, and the game takes
+	/// the first of equals (0x142d12380; the order checked in the game's own built table).
 	/// </summary>
 	Vector3? BeginRail( Vector3 here, RailFound f, bool viaFloor, RailFound? floorHit, Vector3 v, string from = "?" )
 	{
@@ -177,14 +185,14 @@ public sealed partial class CatalystFaithMode
 		string pick = t?.PickGame( n => n switch
 		{
 			"SplineSystem.Floor.TrajectoryFacesSpline" or "Entering backwards" => floorFaces ? 1 : 0, "MovementSystem.CurrentMove" or "CurrentMove" => currentMove,
-			"HangDirectionRight" => look > 0 && look < 180 ? 1 : 0, "Character.FallingSpeed" => v.z / Metre, _ => 0,
+			"HangDirectionRight" => look > 0 && look < 180 ? 1 : 0, "Character.FallingSpeed" => v.z, _ => 0,
 		} );
 		railBlend = FaithPoses.Line( pick ); railSpace = null;
 		railSeq = railBlend is not null ? FaithPoses.Sequence( railBlend.Master ) : FaithPoses.Sequence( pick );
 		if ( railSeq is null ) { railLine = null; railBlend = null; hangN = nWas; railNote = $"no start ({pick ?? "none"}, from {from})"; return null; }
 		hang = Hangs.None; hangSeq = null; vault = null; wall = null; wallSeq = null; wallLow = false; wallMove = WallMoves.None; arc = null; meant = null; airSeq = null; falls = false; landPrepare = 0;
 		springboarding = false; coiled = false; coilArc = null; seq = null; seqSteers = false; ducks = Ducks.None; slideToCrouchTick = -1;
-		airborne = true; currentMove = 11; railFloor = viaFloor; rail = Rails.Start; railTick = 0; railDriver = null; railSet = null; railFollow = null; railRise = RiseNow();
+		airborne = true; currentMove = 11; railFloor = viaFloor; rail = Rails.Start; railTick = 0; railDriver = null; railSet = null; railFollow = null; railHeld = false; railRise = RiseNow();
 		railYaw = yawWas; railT = Math.Clamp( (here.z - line.A.z) / MathF.Max( 1e-3f, line.B.z - line.A.z ), 0, 1 );
 		hangLeft = !(look > 0 && look < 180); hangSwitching = false; hangQt = false;
 		Change( 10 ); shows = Shows.Rail; node = -1; railNote = $"{pick} ({(fromTop ? "top" : "bottom/middle")}, from {from})";
@@ -250,11 +258,13 @@ public sealed partial class CatalystFaithMode
 		return list.Length > 0 ? ClipsConnect( list ) : global::Transform.Zero;
 	}
 	Vector3 RailConnect() => RailConnectT().Position;
+	/// <summary>Her yaw when Connect, turned so in her model, is turned to the line.</summary>
+	float RailFacing( Rotation connect ) => (Rotation.FromYaw( YawOf( -railLine.Normal ) ) * RailRest() * connect.Inverse).Angles().yaw;
 
 	/// <summary>
 	/// Connect's turn when she faces the line: the line's idle pose at the hang yaw 0 and the spring 0 (PipeIdlePoseRight / LadderIdlePoseRight
 	/// _BlendSpace). The align (0x142f3db00) turns Connect onto the driver's target frame; how that frame is built from the axis' yaw against
-	/// Connect's own axes is not read, so it is taken as the turn Connect has in that pose (INFERRED; the ledge hang's idle does the same).
+	/// Connect's own axes: its game x axis on the target's (0x142f17db0 takes the side by it; read 2026-12-25), which is the turn it has in this pose.
 	/// </summary>
 	Rotation RailRest()
 	{
@@ -280,16 +290,24 @@ public sealed partial class CatalystFaithMode
 		if ( turn ) { var rot = Rotation.Slerp( railConnectRot0, Rotation.FromYaw( axisYaw ) * RailRest(), w ); yaw = (rot * ct.Rotation.Inverse).Angles().yaw; }
 		return (j - Rotation.FromYaw( yaw ) * Blended( ct.Position ), yaw);
 	}
-	Rotation railConnectRot0 = Rotation.Identity; bool railAxisFlip; float railAxisShown;
+	Rotation railConnectRot0 = Rotation.Identity; bool railAxisFlip, railHeld; float railAxisShown;
 	readonly List<string> railRestarts = new(); readonly List<float> railYawTrail = new();   // debug: the drivers' restarts, the last yaws
 
-	/// <summary>A driver's start (0x142f1f590): t of its reference point (the align joint's world place, or hers), the clamp from Start / EndOffset;
-	/// the axis' sign against her facing (0x142f17db0); Connect's world place and turn as the align's "from".</summary>
+	/// <summary>
+	/// A driver's start (0x142f1f590): t of its reference point (the align joint's world place, or hers), the clamp from Start / EndOffset;
+	/// Connect's world place and turn as the align's "from". The axis' sign (0x142f17db0) is taken against the x axis of the turn it is given: with an
+	/// align joint the joint's own (0x142efae80, read 2026-12-25), not hers - Connect's x points at the line in every pose on it, however far she has
+	/// turned round to look (to 180 deg), and in the starts from the top, where she walks off with her back to it. By her own facing a climb or an idle
+	/// begun while she looked round put her on the line the wrong way round, half a turn off, and the look limit fought it (user 2026-12-24).
+	/// A driver without the joint that goes on from another on the line keeps its side (ours: beside the joint's driver its own start is not told apart).
+	/// </summary>
 	void RailDriverStart( FaithRailDriver.Setting s, Vector3 here, float len )
 	{
 		var ct = RailConnectT(); var body = Rotation.FromYaw( railYaw );
 		var reference = s.AlignJoint ? here + body * ct.Position : here; railJ0 = reference; railConnectRot0 = body * ct.Rotation;
-		railAxisFlip = Vector3.Dot( RailAxis( s ), body.Forward ) < 0;
+		// the game's x axis is s&box's left (Connect at rest is turned -90 against her: it then points where she faces)
+		if ( s.AlignJoint || !railHeld ) railAxisFlip = Vector3.Dot( RailAxis( s ), s.AlignJoint ? railConnectRot0 * Vector3.Left : body.Forward ) < 0;
+		railHeld = true;
 		railRestarts.Add( $"{rail}@{railTick:0} yaw {railYaw:0} prevyaws {string.Join( "/", railYawTrail.Select( y => y.ToString( "0" ) ) )} ct {ct.Rotation.Angles().yaw:0} flip {railAxisFlip}" ); if ( railRestarts.Count > 8 ) railRestarts.RemoveAt( 0 );
 		railT = (reference.z - railLine.A.z) / MathF.Max( 1e-3f, railLine.B.z - railLine.A.z );
 		railMin = s.StartOffset / MathF.Max( 1e-3f, len ); railMax = 1 - s.EndOffset / MathF.Max( 1e-3f, len );
@@ -376,7 +394,12 @@ public sealed partial class CatalystFaithMode
 		{
 			// the exits' own drivers (LedgeAlign / Walking / Collision): the sequence's trajectory from where she was (stand-in)
 			var p = path[Math.Clamp( (int)MathF.Round( Shown( railTick ) ), 0, path.Length - 1 )];
-			placed = railExitAt + Rotation.FromYaw( railExitYaw ) * new Vector3( p.X, p.Y, p.Z ) * Metre; yaw = railExitYaw + p.Facing;
+			// the clip's own steps and turn from its first frame on (the driver gets the trajectory's change a tick): where a clip starts is not one - the
+			// pipes' start at 0.5 m up, the backwards ones turned half round, which threw her up, or round to the line again. The city's pipes begin
+			// about 0.5 m over the floor, which is what PipeExitBottom goes down. OPEN: over the top of a pipe the 0.5 m stays in: the parapets there are
+			// 0.16 m higher than the line's end, and without it she ends 0.23 m below that end; where the game gets it from is not found
+			var start = path[0]; placed = railExitAt + Rotation.FromYaw( railExitYaw - start.Facing ) * new Vector3( p.X - start.X, p.Y - start.Y, p.Z - (rail == Rails.ExitTop ? 0 : start.Z) ) * Metre;
+			yaw = railBlend is not null ? RailFacing( RailConnectT().Rotation ) : railExitYaw + p.Facing - start.Facing;
 		}
 		else if ( railDriver is not null && railSet is not null )
 		{
@@ -409,10 +432,15 @@ public sealed partial class CatalystFaithMode
 		railDebug = $"axis {railAxisShown:0} flip {railAxisFlip} rest {RailRest().Angles().yaw:0} ct {RailConnectT().Rotation.Angles().yaw:0}@{RailConnectT().Position.x / Metre:0.00},{RailConnectT().Position.y / Metre:0.00} drv {railSet?.AlignMode}{(railSet?.AlignRotation == true ? "R" : "")}{(railSet?.AlignJoint == true ? "J" : "")} | {rail} t {railT:0.00} [{railMin:0.00}..{railMax:0.00}] {q?.Name} {tick:0} up {climbUp} down {climbDown} cu {cannotUp} cd {cannotDown}";
 
 		// the Ladder / Pipe Stateflow Node's ways out, all with !Hang.QuickTurn.IsActive
+		// a pipe's first: round a corner by its pole IF Input.Jump in SwingCornerOut (the first ticks of its starts; CatalystFaith.CornerSwing.cs)
+		if ( pipe && JumpPressed && q is not null && q.Open( "SwingCornerOut", tick ) && CornerSwing( here, Vector3.Zero, dt, null, "pipe" ) is { } round ) return round;
 		if ( !hangQt )
 		{
 			if ( q is not null && (q.Open( "SplineClimbMoveout", tick ) || q.Open( "SplineClimbEndbranch", tick ) || (rail is Rails.ExitTop or Rails.ExitBottom && ended)) ) return LeaveRail( here, placed, yaw, dt, false );
-			if ( DuckPressed && cannotDown && q is not null && q.StateOn( "SplineSystem.LadderPipe.CanRelease", Shown( tick ) ) ) return LeaveRail( here, placed, yaw, dt, true );
+			// SplineSystem.LadderPipe.CanRelease is a tag of the nodes, not of what they play (read 2026-12-25): every one of the ladder's and the pipe's but
+			// the starts and the exits. (Asked of the sequence until then: Ctrl never let go.) Input.CrouchEnter is
+			// the press: Ctrl or S held down takes her to the foot, but not off it
+			if ( DuckPressed && cannotDown && FaithPoses.GameNode( RailNodeName() )?.States.Any( w => w.What == "SplineSystem.LadderPipe.CanRelease" ) == true ) return LeaveRail( here, placed, yaw, dt, true );
 			if ( JumpPressed && !lookForward && railTick > 1 && rail is not (Rails.ExitTop or Rails.ExitBottom) ) { var jv = RailJump( here, dt, lookBack ); if ( jv is not null ) return jv.Value; }
 		}
 
@@ -434,8 +462,8 @@ public sealed partial class CatalystFaithMode
 				}
 				break;
 			case Rails.Up:
-				if ( cannotUp && climbUp && (!pipe || railLine.ExitAtEnd) && BeginRailExit( true, placed, yaw ) ) break;
-				if ( cannotUp && (pipe || !lookForward) ) { RailIdle(); break; }
+				if ( cannotUp && climbUp && railLine.ExitAtEnd && BeginRailExit( true, placed, yaw ) ) break;   // every ladder of the game's has its ExitAtEnd
+				if ( cannotUp && (pipe || !lookForward || !railLine.ExitAtEnd) ) { RailIdle(); break; }
 				if ( !climbUp && (pipe || exitPoint) ) { RailIdle(); break; }
 				if ( tick >= q.Ticks ) { railTick -= q.Ticks; railRise = RiseNow(); }   // the looping climb
 				break;
@@ -450,7 +478,7 @@ public sealed partial class CatalystFaithMode
 				}
 				else
 				{
-					if ( cannotUp && climbUp && BeginRailExit( true, placed, yaw ) ) break;
+					if ( cannotUp && climbUp && railLine.ExitAtEnd && BeginRailExit( true, placed, yaw ) ) break;
 					if ( held.Move.x < -0.5f && lookForward && climbDown && !cannotDown && BeginRailDown() ) break;
 					if ( climbUp && !cannotUp && !lookBack && BeginRailUp() ) break;
 					if ( (held.Duck || climbDown) && hasFloor && BeginRailExit( false, placed, yaw ) ) break;
@@ -471,7 +499,7 @@ public sealed partial class CatalystFaithMode
 				if ( tick >= q.Ticks ) { railTick -= q.Ticks; railRise = RiseNow(); }
 				break;
 		}
-		velocity = (placed - here) / Metre / MathF.Max( dt, 1e-4f );
+		velocity = (placed - here) / Metre / MathF.Max( dt, 1e-4f ); LayerPlaced( here, placed );
 		return (placed - here) / MathF.Max( dt, 1e-4f );
 	}
 
@@ -573,14 +601,19 @@ public sealed partial class CatalystFaithMode
 	/// <summary>
 	/// The exits: ladder top LadderClimbExitTopSeq; pipe top PipeTopExitBlendSpace (master PipeClimbExitTopSeq); bottom LadderExitBottomChooser /
 	/// PipeExitBottomChooser by HangDirectionForward (LadderExitBottomSeq / ...BackwardsSeq, PipeExitBottom / PipeExitBottomHangBackwards).
+	/// The two top exits and PipeExitBottom begin with a LedgeAlignDriver (tick 0; AlignJoint Connect, LedgePosition SplineSystem.Active.ExitPosition =
+	/// the line's point plus the offset, LedgeNormal ClimbOrHang.Edge.Normal = the line's normal): Connect is put there and turned to the line at once,
+	/// so she goes straight over the top (or down) wherever she looks. By her own facing she climbed off to the side, along the wall.
 	/// </summary>
 	bool BeginRailExit( bool top, Vector3 placed, float yaw )
 	{
 		bool pipe = railLine.Pipe; float look = HangLook(); bool forward = look > 315 || look < 45;
 		string name = top ? (pipe ? "PipeClimbExitTopSeq" : "LadderClimbExitTopSeq") : pipe ? (forward ? "PipeExitBottom" : "PipeExitBottomHangBackwards") : (forward ? "LadderExitBottomSeq" : "LadderExitBottomBackwardsSeq");
 		if ( FaithPoses.Sequence( name ) is not { } q ) { railNote = $"no exit ({name})"; return false; }
+		var point = railSet is { AlignJoint: true, Into: false } ? railJ0 : placed;   // where the line's own driver held Connect
 		rail = top ? Rails.ExitTop : Rails.ExitBottom; railBlend = top && pipe ? FaithPoses.Line( "PipeTopExitBlendSpace" ) : null; railSpace = null;
 		railSeq = q; railTick = 0; railDriver = null; railSet = null; railRise = RiseNow(); railExitAt = placed; railExitYaw = yaw; Change( 10 ); railNote = name;
+		if ( top || pipe && forward ) { var ct = ConnectModelT( q, 0 ); railExitYaw = RailFacing( ct.Rotation ); railExitAt = point - Rotation.FromYaw( railExitYaw ) * ct.Position; }
 		return true;
 	}
 

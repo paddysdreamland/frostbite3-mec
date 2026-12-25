@@ -32,6 +32,12 @@ public sealed class GlowBall
 	public LightDrive Drive; public Vector3 Colour; public float Strength = 1;
 }
 
+/// <summary>
+/// What is said of a door beside its leaf: the yaw between the leaf's mesh and the door's animation (PamAntDrivenMeshPartsEntityData), and what
+/// its logic prefab is given: whether it works at all, and the sides it does not open from.
+/// </summary>
+public sealed record DoorLogic( float InitialYawRotationOffset, bool DisableLeftHingedApproach, bool DisableRightHingedApproach, bool Enabled );
+
 /// <summary>One placed static model, in Frostbite world space (metres, Y up).</summary>
 public struct Placement
 {
@@ -46,7 +52,7 @@ public struct Placement
 	public int? Channel;         // the channel it shows, for a screen
 	public int Group;            // the light group its glow follows, 0 for none
 	public Carrier Carrier;      // what moves it, if it does not stay where it stands
-	public bool Opens;           // the leaf of a door that can be opened; its hinge is its own origin
+	public DoorLogic Door;       // on the leaf of a door that can be opened; its hinge is its own origin
 	public bool Mirrored => Transform.GetDeterminant() < 0;
 }
 

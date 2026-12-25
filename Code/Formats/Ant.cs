@@ -123,7 +123,9 @@ public sealed class AntPackage
 			return all.ToArray();
 		}
 		/// <summary>What the object has from the type it derives from.</summary>
-		public Item Base => F( "__base" ) is { } f && p.Position( at + f.Offset ) is > 0 and var up && p.types.TryGetValue( p.U32( o + up + 20 ), out var of ) ? new( p, of, o, o + up + p.Fields( o + up ) ) : default;
+		public Item Base => Ref( "__base" );
+		/// <summary>The one object a field points at (it lies inside this one): an actor's TrajectoryState.</summary>
+		public Item Ref( string name ) => F( name ) is { } f && p.Position( at + f.Offset ) is > 0 and var up && p.types.TryGetValue( p.U32( o + up + 20 ), out var of ) ? new( p, of, o, o + up + p.Fields( o + up ) ) : default;
 	}
 
 	Item Open( int o ) => types.TryGetValue( U32( o + 20 ), out var type ) ? new( this, type, o, o + Fields( o ) ) : default;
@@ -133,6 +135,29 @@ public sealed class AntPackage
 	/// </summary>
 	public AntPackage Next;
 	Item Own( Guid id ) => objects.TryGetValue( id, out int o ) ? Open( o ) : default;
+	/// <summary>
+	/// What a rig takes for the channels a clip leaves out: RigAsset DefaultVector4Values (rotations) and DefaultVector3Values (translations), by
+	/// bone. They are not the skeleton's bind pose: Faith's AITrajectory lies a quarter turn to the right and her CameraBase a quarter turn to the
+	/// left of it, so a clip without those two channels (HangFreeEnd, HangClimb128Up) had her camera look 90 degrees to her right (2026-12-24).
+	/// </summary>
+	public (Dictionary<string, Quaternion> Turns, Dictionary<string, Vector3> Moves) RigDefaults( string rig )
+	{
+		lock ( rigDefaults )
+		{
+			if ( rigDefaults.TryGetValue( rig, out var made ) ) return made;
+			made = (new(), new()); var r = Find( "RigAsset", rig );
+			if ( r.Valid && AntClip.Slots( this, rig ) is { } slots )
+			{
+				foreach ( var d in r.Items( "DefaultVector4Values" ) )
+					if ( slots.GetValueOrDefault( d.Int( "DofId" ) ) is { } n && n.EndsWith( ".q" ) && d.Struct( "Value" ) is var v ) made.Turns[n[..^2]] = Quaternion.Normalize( new( v.Float( "x" ), v.Float( "y" ), v.Float( "z" ), v.Float( "w" ) ) );
+				foreach ( var d in r.Items( "DefaultVector3Values" ) )
+					if ( slots.GetValueOrDefault( d.Int( "DofId" ) ) is { } n && n.EndsWith( ".t" ) && d.Struct( "Value" ) is var v ) made.Moves[n[..^2]] = new( v.Float( "x" ), v.Float( "y" ), v.Float( "z" ) );
+			}
+			return rigDefaults[rig] = made;
+		}
+	}
+	readonly Dictionary<string, (Dictionary<string, Quaternion> Turns, Dictionary<string, Vector3> Moves)> rigDefaults = new();
+
 	public Item Find( Guid id ) => objects.TryGetValue( id, out int o ) ? Open( o ) : Next is null ? default : Next.Find( id );
 	/// <summary>By name; or, for a name two share, by the one it is made of the name and the id: Loco_Land@1c530800.</summary>
 	public Item Find( string type, string name ) => name.LastIndexOf( '@' ) is > 0 and var k && Guid.TryParseExact( name[(k + 1)..].PadRight( 32, '0' ), "N", out var id ) ? Find( id ) : named.TryGetValue( (type, name), out int o ) ? Open( o ) : Next is null ? default : Next.Find( type, name );
@@ -159,6 +184,8 @@ public sealed class AntClip
 	public readonly Dictionary<string, Vector3[]> Translations = new();
 	/// <summary>Single numbers by name: the muscles of a face, from LBrowInUp_01 to RLidSqueeze_97, mostly from 0 to 1 (see FacePoses).</summary>
 	public readonly Dictionary<string, float[]> Numbers = new();
+	/// <summary>What its rig takes for the channels it leaves out (<see cref="AntPackage.RigDefaults"/>).</summary>
+	public (Dictionary<string, Quaternion> Turns, Dictionary<string, Vector3> Moves) Defaults = (new(), new());
 
 	/// <summary>
 	/// Read a clip for a rig. The clip names an animation; its channels name degrees of freedom by number; the rig knows which
@@ -172,7 +199,7 @@ public sealed class AntClip
 		var channels = p.Find( animation.Base.Guid( "ChannelToDofAsset" ) ).Ints( "DofIds" );
 		var slots = Slots( p, rig ); if ( slots is null ) return null;
 		var names = channels.Select( c => slots.GetValueOrDefault( c ) ).ToArray();
-		var clip = new AntClip { Name = controller.String( "__name" ), FrameRate = controller.Float( "FPS" ) };   // TimeScale turns its ticks into frames, it does not slow the clip down
+		var clip = new AntClip { Name = controller.String( "__name" ), FrameRate = controller.Float( "FPS" ), Defaults = p.RigDefaults( rig ) };   // TimeScale turns its ticks into frames, it does not slow the clip down
 		bool read = animation.TypeName switch { "RawAnimationAsset" => clip.ReadRaw( animation, names ), "DctAnimationAsset" => clip.ReadDct( animation, names ), "VbrAnimationAsset" => clip.ReadVbr( animation, names ), "CurveAnimationAsset" => clip.ReadCurve( animation, names ), _ => false };
 		if ( !read || clip.Frames < 2 ) return null;
 		// TrimOffset (the AnimationAsset base's): the stored keys begin that many frames into the clip, the leading frames cut off as the first
@@ -181,6 +208,12 @@ public sealed class AntClip
 		// 22; MeleeMiss, trim -3: MeleeMiss1Seq begins at frame 3 = key 0). Without it those clips played early and ran off their ends.
 		int lead = (int)MathF.Round( -animation.Base.Float( "TrimOffset" ) ); // a float in the type
 		if ( lead > 0 && lead < 10000 ) clip.Lead( lead );
+		// Modes, bit 16: played backwards. Six clips of the city's package have it (JumpFastLoopReversed's animation is JumpFastLoop's to the last
+		// number, DoorCloseInwards' is DoorOpenInwards'; Loco_WalkStillBwd, HangIdleFreeRight, BatonIdle; read 2026-12-25)
+		if ( (controller.Int( "Modes" ) & 16) != 0 )
+		{
+			foreach ( var all in clip.Rotations.Values ) Array.Reverse( all ); foreach ( var all in clip.Translations.Values ) Array.Reverse( all ); foreach ( var all in clip.Numbers.Values ) Array.Reverse( all );
+		}
 		if ( clip.FrameRate <= 0 ) clip.FrameRate = 30;
 		if ( clip.Translations.TryGetValue( "AITrajectory", out var way ) && way.Length > 1 ) clip.Speed = Vector3.Distance( way[0], way[^1] ) / ((clip.Frames - 1) / clip.FrameRate);
 		return clip;
@@ -197,7 +230,7 @@ public sealed class AntClip
 	}
 
 	/// <summary>A rig's degrees of freedom by number.</summary>
-	static Dictionary<int, string> Slots( AntPackage p, string rig )
+	internal static Dictionary<int, string> Slots( AntPackage p, string rig )
 	{
 		var r = p.Find( "RigAsset", rig ); if ( !r.Valid ) return null;
 		var ids = r.Ints( "DofIds" ); var first = r.Ints( "DofSetIdIndices" ); var sets = r.Guids( "RigDofSets" ); var all = new Dictionary<int, string>();
@@ -286,7 +319,8 @@ public sealed class AntClip
 				}
 				for ( int i = 0; i < 4; i++ )
 				{
-					wave[i] += mean[i][c];
+					// 16 bits, as the game counts: DoorBarge's way ran from 1.37 m to -5.01 where the sum left them (4 of the city's 182 such clips, 2026-12-25)
+					wave[i] = (short)((int)wave[i] + mean[i][c]);
 					for ( int k = 0; k < 8; k++ )
 					{
 						float sum = wave[i] * 0.25f; for ( int w = 1; w < count; w++ ) sum += wave[w * 4 + i] * Cosines[k * 8 + w];
@@ -387,6 +421,15 @@ public sealed class AntClip
 				}
 				for ( ; k < total; k++ ) all[k * wide + q * step + at] += off;
 			}
+		// A last block that is not full holds the clip's LAST EIGHT keys: it begins again with keys the block before already has (measured 2026-12-24
+		// over all 150 such clips of the city's package: the repeated keys agree within 0.6 deg; appended behind each other they jumped back in time
+		// near their end, up to 7 keys). A clip of fewer than eight keys fills its only block up behind them.
+		if ( count > 8 && count % 8 != 0 )
+			for ( int k = count / 8 * 8, lap = 8 - count % 8; k < count; k++ )
+			{
+				Array.Copy( all, (k + lap) * wide, all, k * wide, wide );
+				for ( int n = 0; n < f; n++ ) said[n, k] = said[n, k + lap];
+			}
 		for ( int c = 0; c < moving.Count; c++ ) Spread( moving[c], keys, all, c * step, wide, c < q );
 		for ( int n = 0; n < f; n++ ) { int number = n; Number( tells[n], keys, k => said[number, k] ); }
 		return true;
@@ -466,14 +509,15 @@ public sealed class AntClip
 	public Quaternion? Rotation( string bone, int frame ) => Rotations.TryGetValue( bone, out var all ) ? all[all.Length == 1 ? 0 : frame] : null;
 	public Vector3? Translation( string bone, int frame ) => Translations.TryGetValue( bone, out var all ) ? all[all.Length == 1 ? 0 : frame] : null;
 
-	/// <summary>A skeleton's bones in one frame, relative to their parents; what the clip leaves out stays as it was modelled.</summary>
+	/// <summary>A skeleton's bones in one frame, relative to their parents; what the clip leaves out is as its rig has it, else as it was modelled.</summary>
 	public Matrix4x4[] Pose( Skeleton s, int frame )
 	{
 		var pose = new Matrix4x4[s.Bones.Length];
 		for ( int i = 0; i < pose.Length; i++ )
 		{
-			pose[i] = Rotation( s.Bones[i], frame ) is { } q ? Matrix4x4.CreateFromQuaternion( q ) : s.Local[i] with { Translation = Vector3.Zero };
-			pose[i].Translation = Translation( s.Bones[i], frame ) ?? s.Local[i].Translation;
+			var b = s.Bones[i];
+			pose[i] = (Rotation( b, frame ) ?? (Defaults.Turns.TryGetValue( b, out var dq ) ? dq : null)) is { } q ? Matrix4x4.CreateFromQuaternion( q ) : s.Local[i] with { Translation = Vector3.Zero };
+			pose[i].Translation = Translation( b, frame ) ?? (Defaults.Moves.TryGetValue( b, out var dt ) ? dt : s.Local[i].Translation);
 		}
 		return pose;
 	}

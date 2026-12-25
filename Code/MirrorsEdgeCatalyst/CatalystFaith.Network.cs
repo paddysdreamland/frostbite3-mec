@@ -51,7 +51,7 @@ public sealed partial class CatalystFaithMode
 	{
 		if ( IsProxy || !Networking.IsActive || !Weapon.IsValid() || !Weapon.GameObject.Network.Active || Time.Now - poseSentAt < PoseEvery ) return;
 		poseSentAt = Time.Now;
-		Weapon.PoseSent( WritePose( shown, RestPose(), FaithPoses.Parents, Time.Now, Body.WorldPosition - WorldPosition, Body.WorldRotation.Yaw(), arms ) );
+		Weapon.PoseSent( WritePose( Tilted( shown ), RestPose(), FaithPoses.Parents, Time.Now, Body.WorldPosition - WorldPosition, lastShownYaw, arms ) );
 	}
 
 	/// <summary>

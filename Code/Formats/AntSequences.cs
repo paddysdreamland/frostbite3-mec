@@ -101,7 +101,10 @@ public static class AntSequences
 		System.Numerics.Vector3 pos = System.Numerics.Vector3.Zero; System.Numerics.Quaternion rot = System.Numerics.Quaternion.Identity;
 		int f0 = Math.Clamp( (int)MathF.Floor( frame ), 0, clip.Frames - 1 ), f1 = Math.Min( f0 + 1, clip.Frames - 1 ); float u = Math.Clamp( frame - f0, 0, 1 );
 		if ( clip.Translations.TryGetValue( "AITrajectory", out var ts ) ) pos = ts.Length == 1 ? ts[0] : System.Numerics.Vector3.Lerp( ts[Math.Min( f0, ts.Length - 1 )], ts[Math.Min( f1, ts.Length - 1 )], u );
-		var first = System.Numerics.Quaternion.Identity;
+		// a clip without a turn of its own for it has the rig's (a quarter turn right, as the others hold it): 11 of the 254 pairs and the monkey
+		// bars' clips (2026-12-24: taken as none, those faced a quarter turn off)
+		if ( clip.Defaults.Turns.TryGetValue( "AITrajectory", out var rest ) ) rot = rest;
+		var first = rot;
 		if ( clip.Rotations.TryGetValue( "AITrajectory", out var rs ) ) { rot = rs.Length == 1 ? rs[0] : System.Numerics.Quaternion.Slerp( rs[Math.Min( f0, rs.Length - 1 )], rs[Math.Min( f1, rs.Length - 1 )], u ); first = rs[0]; }
 		// the clip's Z ahead, X to the left, Y up are s&box's x, y, z; a turn about the clip's Y is one about s&box's z, the same way round.
 		// A mirrored piece plays the clip mirrored (left to right): the trajectory's left and its turns change sign (as the mount's mirrored ways do)
